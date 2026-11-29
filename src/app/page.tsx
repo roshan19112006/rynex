@@ -1,0 +1,190 @@
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import { Header } from '@/components/Header';
+import { ChartUploader } from '@/components/ChartUploader';
+import { AnalysisResultDashboard } from '@/components/AnalysisResultDashboard';
+import { AnalysisHistoryDrawer } from '@/components/AnalysisHistoryDrawer';
+import { LiveTerminal } from '@/components/LiveTerminal';
+import { SettingsModal } from '@/components/SettingsModal';
+import { ChartAnalysisResult, MarketSelectionState } from '@/types/analysis';
+import { saveAnalysisResult, loadAnalysisHistory } from '@/lib/storage';
+import { RynexLogo } from '@/components/RynexLogo';
+import { AlertTriangle } from 'lucide-react';
+
+export default function Home() {
+  const [activeTab, setActiveTab] = useState<'analyzer' | 'terminal' | 'history'>('analyzer');
+  const [currentAnalysis, setCurrentAnalysis] = useState<ChartAnalysisResult | null>(null);
+  const [history, setHistory] = useState<ChartAnalysisResult[]>([]);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [userApiKey, setUserApiKey] = useState('');
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [prefilledInstrument, setPrefilledInstrument] = useState<string>('EUR/USD');
+  const [prefilledTimeframe, setPrefilledTimeframe] = useState<'1 minute' | '5 minutes' | '15 minutes' | '30 minutes' | '1 hour' | '4 hours' | 'Daily'>('1 minute');
+
+  // Load history and saved API key from localStorage on mount
+  useEffect(() => {
+    loadAnalysisHistory().then((data) => {
+      setHistory(data);
+    });
+
+    if (typeof window !== 'undefined') {
+      const savedKey = localStorage.getItem('apex_trader_gemini_key');
+      if (savedKey) setUserApiKey(savedKey);
+    }
+  }, []);
+
+  const handleAnalyze = async (data: {
+    imageBase64: string;
+    imageName: string;
+    marketDetails: MarketSelectionState;
+  }) => {
+    setIsAnalyzing(true);
+    setErrorToast(null);
+
+    try {
+      const response = await fetch('/api/analyze-chart', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          imageBase64: data.imageBase64,
+          imageName: data.imageName,
+          market: data.marketDetails.market,
+          instrument: data.marketDetails.instrument,
+          timeframe: data.marketDetails.timeframe,
+          tradingStyle: data.marketDetails.tradingStyle,
+          manualPrice: data.marketDetails.manualPrice,
+          userApiKey: userApiKey || undefined,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to analyze chart screenshot');
+      }
+
+      const result: ChartAnalysisResult = await response.json();
+      setCurrentAnalysis(result);
+      
+      // Save to history & Supabase
+      await saveAnalysisResult(result);
+      setHistory((prev) => [result, ...prev.filter((p) => p.id !== result.id)].slice(0, 30));
+    } catch (err: any) {
+      console.error('Analysis failed:', err);
+      setErrorToast(err?.message || 'Error occurred while analyzing image. Please try again.');
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleSelectHistoryItem = (item: ChartAnalysisResult) => {
+    setCurrentAnalysis(item);
+    setActiveTab('analyzer');
+  };
+
+  const handleClearHistory = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('apex_trader_analysis_history');
+    }
+    setHistory([]);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#07090e] text-slate-100">
+      {/* Platform Navigation Header */}
+      <Header
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        openSettings={() => setSettingsOpen(true)}
+        savedCount={history.length}
+      />
+
+      {/* Main Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Error Toast if analysis failed */}
+        {errorToast && (
+          <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-800 text-rose-200 text-xs flex items-center justify-between gap-3 shadow-lg">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{errorToast}</span>
+            </div>
+            <button
+              onClick={() => setErrorToast(null)}
+              className="text-rose-400 hover:text-rose-200 font-bold"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: AI CHART VISION ANALYZER */}
+        <div className={activeTab === 'analyzer' ? 'space-y-6 block' : 'hidden'}>
+          {!currentAnalysis ? (
+            <ChartUploader
+              onAnalyze={handleAnalyze}
+              isAnalyzing={isAnalyzing}
+              initialInstrument={prefilledInstrument}
+              initialTimeframe={prefilledTimeframe}
+            />
+          ) : (
+            <AnalysisResultDashboard
+              result={currentAnalysis}
+              onReset={() => setCurrentAnalysis(null)}
+            />
+          )}
+        </div>
+
+        {/* TAB 2: LIVE TERMINAL */}
+        <div className={activeTab === 'terminal' ? 'block' : 'hidden'}>
+          <LiveTerminal
+            onCaptureScreenshotForAI={(inst, tf) => {
+              if (inst) setPrefilledInstrument(inst.split(' ')[0]);
+              if (tf === '1m') setPrefilledTimeframe('1 minute');
+              else if (tf === '5m') setPrefilledTimeframe('5 minutes');
+              else if (tf === '15m') setPrefilledTimeframe('15 minutes');
+              else if (tf === '30m') setPrefilledTimeframe('30 minutes');
+              else if (tf === '1h') setPrefilledTimeframe('1 hour');
+              else if (tf === '4h') setPrefilledTimeframe('4 hours');
+              else if (tf === '1D') setPrefilledTimeframe('Daily');
+              setActiveTab('analyzer');
+            }}
+          />
+        </div>
+
+        {/* TAB 3: ANALYSIS HISTORY */}
+        <div className={activeTab === 'history' ? 'block' : 'hidden'}>
+          <AnalysisHistoryDrawer
+            history={history}
+            onSelectAnalysis={handleSelectHistoryItem}
+            onClearHistory={handleClearHistory}
+          />
+        </div>
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-900 bg-[#06090f] py-4 text-center text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <RynexLogo size={20} />
+            <span className="font-semibold text-slate-300">Rynex Trader AI v2.4</span>
+            <span>— Institutional Multimodal Vision Core</span>
+          </div>
+          <div>
+            Built with Next.js, TypeScript, Tailwind CSS & Supabase
+          </div>
+        </div>
+      </footer>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        userApiKey={userApiKey}
+        setUserApiKey={setUserApiKey}
+      />
+    </div>
+  );
+}
