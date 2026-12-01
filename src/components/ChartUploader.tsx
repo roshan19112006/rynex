@@ -93,9 +93,10 @@ export const ChartUploader: React.FC<ChartUploaderProps> = ({
 
   // Market Details Form State
   const [market, setMarket] = useState<MarketType>(() => {
-    if (initialInstrument?.includes('BTC') || initialInstrument?.includes('ETH')) return 'Cryptocurrency';
+    if (initialInstrument?.includes('BTC') || initialInstrument?.includes('ETH') || initialInstrument?.includes('SOL') || initialInstrument?.includes('XRP') || initialInstrument?.includes('BNB')) return 'Cryptocurrency';
     if (initialInstrument?.includes('XAU')) return 'Gold';
-    if (initialInstrument?.includes('NVDA')) return 'Stocks';
+    if (initialInstrument?.includes('XAG')) return 'Silver';
+    if (initialInstrument && !initialInstrument.includes('/')) return 'Stocks';
     return 'Forex';
   });
   const [instrument, setInstrument] = useState<string>(initialInstrument || 'EUR/USD');
@@ -105,6 +106,36 @@ export const ChartUploader: React.FC<ChartUploaderProps> = ({
   const [manualPrice, setManualPrice] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync external instrument/timeframe prefill when user clicks "AI Analyze" from Live Markets or Terminal
+  React.useEffect(() => {
+    if (initialInstrument) {
+      setInstrument(initialInstrument);
+      const upper = initialInstrument.toUpperCase();
+      if (upper.includes('BTC') || upper.includes('ETH') || upper.includes('SOL') || upper.includes('XRP') || upper.includes('BNB')) {
+        setMarket('Cryptocurrency');
+      } else if (upper.includes('XAU') || upper.includes('GOLD')) {
+        setMarket('Gold');
+      } else if (upper.includes('XAG') || upper.includes('SILVER')) {
+        setMarket('Silver');
+      } else if (!upper.includes('/')) {
+        setMarket('Stocks');
+      } else {
+        setMarket('Forex');
+      }
+      const presetList = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD', 'XAG/USD', 'BTC/USD', 'ETH/USD', 'SOL/USD', 'NVDA'];
+      setCustomInstrument(!presetList.includes(initialInstrument));
+    }
+  }, [initialInstrument]);
+
+  React.useEffect(() => {
+    if (initialTimeframe) {
+      setTimeframe(initialTimeframe);
+      if (initialTimeframe === '1 minute' || initialTimeframe === '5 minutes') {
+        setTradingStyle('Scalping');
+      }
+    }
+  }, [initialTimeframe]);
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -490,7 +521,7 @@ export const ChartUploader: React.FC<ChartUploaderProps> = ({
 
               {!customInstrument ? (
                 <div className="grid grid-cols-3 gap-1.5">
-                  {['EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD', 'BTC/USD', 'ETH/USD'].map((inst) => (
+                  {['EUR/USD', 'GBP/USD', 'USD/JPY', 'XAU/USD', 'XAG/USD', 'BTC/USD', 'ETH/USD', 'SOL/USD', 'NVDA'].map((inst) => (
                     <button
                       key={inst}
                       type="button"

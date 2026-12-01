@@ -1,19 +1,21 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Header } from '@/components/Header';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Header, AppTab } from '@/components/Header';
 import { ChartUploader } from '@/components/ChartUploader';
 import { AnalysisResultDashboard } from '@/components/AnalysisResultDashboard';
 import { AnalysisHistoryDrawer } from '@/components/AnalysisHistoryDrawer';
 import { LiveTerminal } from '@/components/LiveTerminal';
+import { LiveMarketsBoard } from '@/components/LiveMarketsBoard';
 import { SettingsModal } from '@/components/SettingsModal';
 import { ChartAnalysisResult, MarketSelectionState } from '@/types/analysis';
 import { saveAnalysisResult, loadAnalysisHistory } from '@/lib/storage';
+import { LiveMarketQuote } from '@/lib/markets';
 import { RynexLogo } from '@/components/RynexLogo';
 import { AlertTriangle } from 'lucide-react';
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<'analyzer' | 'terminal' | 'history'>('analyzer');
+  const [activeTab, setActiveTab] = useState<AppTab>('analyzer');
   const [currentAnalysis, setCurrentAnalysis] = useState<ChartAnalysisResult | null>(null);
   const [history, setHistory] = useState<ChartAnalysisResult[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -21,9 +23,35 @@ export default function Home() {
   const [userApiKey, setUserApiKey] = useState('');
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [prefilledInstrument, setPrefilledInstrument] = useState<string>('EUR/USD');
-  const [prefilledTimeframe, setPrefilledTimeframe] = useState<'1 minute' | '5 minutes' | '15 minutes' | '30 minutes' | '1 hour' | '4 hours' | 'Daily'>('1 minute');
+  const [prefilledTimeframe, setPrefilledTimeframe] = useState<
+    '1 minute' | '5 minutes' | '15 minutes' | '30 minutes' | '1 hour' | '4 hours' | 'Daily'
+  >('1 minute');
 
-  // Load history and saved API key from localStorage on mount
+  // Shared All-Markets Live Feed State
+  const [liveQuotes, setLiveQuotes] = useState<LiveMarketQuote[]>([]);
+  const [isLoadingMarkets, setIsLoadingMarkets] = useState<boolean>(true);
+  const [lastMarketsSync, setLastMarketsSync] = useState<string | null>(null);
+  const [terminalSymbol, setTerminalSymbol] = useState<string>('BTC/USD');
+
+  const fetchAllMarkets = useCallback(async () => {
+    setIsLoadingMarkets(true);
+    try {
+      const res = await fetch('/api/live-price?all=true', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.markets)) {
+          setLiveQuotes(data.markets);
+          setLastMarketsSync(data.timestamp || new Date().toISOString());
+        }
+      }
+    } catch (e) {
+      console.warn('Live markets refresh error:', e);
+    } finally {
+      setIsLoadingMarkets(false);
+    }
+  }, []);
+
+  // Load history, saved API key, and poll All Live Markets every 15s
   useEffect(() => {
     loadAnalysisHistory().then((data) => {
       setHistory(data);
@@ -33,7 +61,11 @@ export default function Home() {
       const savedKey = localStorage.getItem('apex_trader_gemini_key');
       if (savedKey) setUserApiKey(savedKey);
     }
-  }, []);
+
+    fetchAllMarkets();
+    const interval = setInterval(fetchAllMarkets, 15000);
+    return () => clearInterval(interval);
+  }, [fetchAllMarkets]);
 
   const handleAnalyze = async (data: {
     imageBase64: string;
@@ -68,13 +100,14 @@ export default function Home() {
 
       const result: ChartAnalysisResult = await response.json();
       setCurrentAnalysis(result);
-      
-      // Save to history & Supabase
+
       await saveAnalysisResult(result);
       setHistory((prev) => [result, ...prev.filter((p) => p.id !== result.id)].slice(0, 30));
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Analysis failed:', err);
-      setErrorToast(err?.message || 'Error occurred while analyzing image. Please try again.');
+      const message =
+        err instanceof Error ? err.message : 'Error occurred while analyzing image. Please try again.';
+      setErrorToast(message);
     } finally {
       setIsAnalyzing(false);
     }
@@ -92,14 +125,28 @@ export default function Home() {
     setHistory([]);
   };
 
+  const handleOpenTerminalSymbol = useCallback((symbol: string) => {
+    setTerminalSymbol(symbol);
+    setActiveTab('terminal');
+  }, []);
+
+  const handleAnalyzeInstrument = useCallback((symbol: string) => {
+    setPrefilledInstrument(symbol);
+    setPrefilledTimeframe('1 minute');
+    setCurrentAnalysis(null);
+    setActiveTab('analyzer');
+  }, []);
+
   return (
     <div className="min-h-screen flex flex-col bg-[#07090e] text-slate-100">
-      {/* Platform Navigation Header */}
+      {/* Platform Navigation Header with Live Multi-Market Ticker */}
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         openSettings={() => setSettingsOpen(true)}
         savedCount={history.length}
+        liveQuotes={liveQuotes}
+        onSelectTicker={handleOpenTerminalSymbol}
       />
 
       {/* Main Container */}
@@ -137,9 +184,23 @@ export default function Home() {
           )}
         </div>
 
-        {/* TAB 2: LIVE TERMINAL */}
+        {/* TAB 2: ALL LIVE MARKETS OVERVIEW */}
+        <div className={activeTab === 'markets' ? 'block' : 'hidden'}>
+          <LiveMarketsBoard
+            quotes={liveQuotes}
+            isLoading={isLoadingMarkets}
+            lastUpdated={lastMarketsSync}
+            onRefresh={fetchAllMarkets}
+            onOpenTerminal={handleOpenTerminalSymbol}
+            onAnalyzeInstrument={handleAnalyzeInstrument}
+          />
+        </div>
+
+        {/* TAB 3: LIVE TERMINAL */}
         <div className={activeTab === 'terminal' ? 'block' : 'hidden'}>
           <LiveTerminal
+            externalSymbol={terminalSymbol}
+            liveQuotes={liveQuotes}
             onCaptureScreenshotForAI={(inst, tf) => {
               if (inst) setPrefilledInstrument(inst.split(' ')[0]);
               if (tf === '1m') setPrefilledTimeframe('1 minute');
@@ -149,12 +210,13 @@ export default function Home() {
               else if (tf === '1h') setPrefilledTimeframe('1 hour');
               else if (tf === '4h') setPrefilledTimeframe('4 hours');
               else if (tf === '1D') setPrefilledTimeframe('Daily');
+              setCurrentAnalysis(null);
               setActiveTab('analyzer');
             }}
           />
         </div>
 
-        {/* TAB 3: ANALYSIS HISTORY */}
+        {/* TAB 4: ANALYSIS HISTORY */}
         <div className={activeTab === 'history' ? 'block' : 'hidden'}>
           <AnalysisHistoryDrawer
             history={history}
@@ -172,9 +234,7 @@ export default function Home() {
             <span className="font-semibold text-slate-300">Rynex Trader AI v2.4</span>
             <span>— Institutional Multimodal Vision Core</span>
           </div>
-          <div>
-            Built with Next.js, TypeScript, Tailwind CSS & Supabase
-          </div>
+          <div>Built with Next.js, TypeScript, Tailwind CSS &amp; Supabase</div>
         </div>
       </footer>
 

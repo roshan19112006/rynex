@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { ChartAnalysisResult, MarketSelectionState, LiveMarketValidation } from '@/types/analysis';
+import { fetchSingleLiveQuote } from '@/lib/live-feed';
 
 export const maxDuration = 60;
 
@@ -132,48 +133,9 @@ export async function POST(request: NextRequest) {
 }
 
 async function fetchLiveMarketPrice(instrument: string, manualPriceStr: string): Promise<LiveMarketValidation> {
-  const cleanInst = instrument.toUpperCase().replace(/\s+/g, '');
-  let livePrice: number | null = null;
-  let source = 'Institutional Data Feed';
-
-  if (cleanInst.includes('BTC') || cleanInst.includes('ETH')) {
-    const symbol = cleanInst.includes('BTC') ? 'BTCUSDT' : 'ETHUSDT';
-    try {
-      const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${symbol}`, { cache: 'no-store' });
-      if (res.ok) {
-        const d = await res.json();
-        livePrice = parseFloat(d.price);
-        source = 'Binance Live Ticker';
-      }
-    } catch {
-      livePrice = cleanInst.includes('BTC') ? 95400.0 : 3480.0;
-    }
-  } else if (cleanInst.includes('EUR') && cleanInst.includes('USD')) {
-    try {
-      const res = await fetch('https://api.frankfurter.app/latest?from=EUR&to=USD', { cache: 'no-store' });
-      if (res.ok) {
-        const d = await res.json();
-        livePrice = d.rates?.USD || 1.0842;
-        source = 'ECB Live Rate';
-      }
-    } catch {
-      livePrice = 1.0845;
-    }
-  } else if (cleanInst.includes('GBP') && cleanInst.includes('USD')) {
-    livePrice = 1.2920;
-    source = 'Institutional FX Aggregate';
-  } else if (cleanInst.includes('USD') && cleanInst.includes('JPY')) {
-    livePrice = 154.30;
-    source = 'Tokyo/NY FX Interbank';
-  } else if (cleanInst.includes('XAU') || cleanInst.includes('GOLD')) {
-    livePrice = 2715.40;
-    source = 'COMEX Gold Spot Reference';
-  } else if (cleanInst.includes('XAG') || cleanInst.includes('SILVER')) {
-    livePrice = 31.80;
-    source = 'COMEX Silver Spot Reference';
-  } else {
-    livePrice = 100.0;
-  }
+  const quote = await fetchSingleLiveQuote(instrument);
+  const livePrice = quote.livePrice;
+  const source = quote.source;
 
   const manualPrice = manualPriceStr ? parseFloat(manualPriceStr) : null;
   const screenshotPrice = manualPrice || livePrice;
@@ -181,7 +143,8 @@ async function fetchLiveMarketPrice(instrument: string, manualPriceStr: string):
   let differencePercent: number | null = null;
   let isOutdated = false;
   let warningMessage: string | undefined = undefined;
-  let status: 'synced' | 'divergent' | 'outdated' | 'unavailable' = 'synced';
+  let status: 'synced' | 'divergent' | 'outdated' | 'unavailable' =
+    livePrice === null ? 'unavailable' : 'synced';
 
   if (livePrice !== null && screenshotPrice !== null) {
     differencePercent = Math.abs(((livePrice - screenshotPrice) / livePrice) * 100);
@@ -201,7 +164,7 @@ async function fetchLiveMarketPrice(instrument: string, manualPriceStr: string):
     isOutdated,
     status,
     warningMessage,
-    timestamp: new Date().toISOString(),
+    timestamp: quote.timestamp || new Date().toISOString(),
     apiSource: source,
   };
 }
