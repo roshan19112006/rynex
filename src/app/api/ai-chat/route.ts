@@ -8,9 +8,11 @@ import {
   LiveMarketQuote,
 } from '@/lib/markets';
 import { fetchAllLiveMarkets, fetchSingleLiveQuote } from '@/lib/live-feed';
+import { getOrCreateLockedSignal } from '@/lib/signal-lock-store';
 import {
-  analyzeMultiTimeframeSignal,
-  MultiTimeframeAnalysisResponse,
+  LockedSignalPrediction,
+  LiveDivergenceAlert,
+  getTimeframeSpec,
 } from '@/lib/technical-engine';
 
 interface ChatMessageInput {
@@ -34,7 +36,6 @@ interface ActiveChartContext {
 function detectInstrumentInText(text: string, fallbackSymbol?: string): MarketInstrumentSpec {
   const lower = text.toLowerCase();
 
-  // Direct alias matching
   const aliases: Array<[RegExp, string]> = [
     [/\b(btc|bitcoin)\b/i, 'BTC/USD'],
     [/\b(eth|ethereum)\b/i, 'ETH/USD'],
@@ -72,7 +73,7 @@ function detectInstrumentInText(text: string, fallbackSymbol?: string): MarketIn
   return MARKET_INSTRUMENTS[0];
 }
 
-function detectTimeframeInText(text: string, fallbackTf = '15m'): string {
+function detectTimeframeInText(text: string, fallbackTf = '1h'): string {
   const lower = text.toLowerCase();
   if (/\b(1\s?m|1\s?min|1\s?minute)\b/.test(lower)) return '1m';
   if (/\b(5\s?m|5\s?min|5\s?minutes)\b/.test(lower)) return '5m';
@@ -80,97 +81,95 @@ function detectTimeframeInText(text: string, fallbackTf = '15m'): string {
   if (/\b(30\s?m|30\s?min|30\s?minutes)\b/.test(lower)) return '30m';
   if (/\b(1\s?h|1\s?hr|1\s?hour)\b/.test(lower)) return '1h';
   if (/\b(4\s?h|4\s?hr|4\s?hours)\b/.test(lower)) return '4h';
-  if (/\b(1\s?d|daily)\b/.test(lower)) return '1D';
-  return fallbackTf || '15m';
+  if (/\b(1\s?d|daily|1\s?day)\b/.test(lower)) return '1D';
+  return fallbackTf || '1h';
 }
 
 function buildQuantitativeReply(params: {
   message: string;
   spec: MarketInstrumentSpec;
-  tf: string;
-  mtf: MultiTimeframeAnalysisResponse;
+  locked: LockedSignalPrediction;
+  divergence: LiveDivergenceAlert;
+  livePrice: number | null;
   allMarkets?: LiveMarketQuote[] | null;
   chartContext?: ActiveChartContext | null;
 }): string {
-  const { message, spec, tf, mtf, allMarkets, chartContext } = params;
+  const { message, spec, locked, divergence, livePrice, allMarkets, chartContext } = params;
   const lower = message.toLowerCase();
-  const sig = mtf.activeSignal;
 
-  // 1. User asking about uploaded chart screenshot explanation
   if (
     chartContext &&
     chartContext.instrument &&
-    (/\b(upload|screenshot|my chart|analyzed chart|this setup|why\s+(buy|sell|hold))\b/i.test(lower))
+    /\b(upload|screenshot|my chart|analyzed chart|this setup|why\s+(buy|sell|hold))\b/i.test(lower)
   ) {
     return [
       `**Uploaded Chart Summary — ${chartContext.instrument} (${chartContext.timeframe})**`,
-      `• **Signal:** **${chartContext.recommendation}** (Confidence: ${chartContext.confidenceScore ?? 75}%)`,
+      `• **Signal:** **${chartContext.recommendation}** (Alignment Score: ${chartContext.confidenceScore ?? 70}%)`,
       `• **Entry Zone:** ${chartContext.entryZone}`,
       `• **Stop Loss:** ${chartContext.stopLoss}`,
-      `• **Target 1 / Target 2:** ${chartContext.takeProfit1} | ${chartContext.takeProfit2}`,
+      `• **Targets:** ${chartContext.takeProfit1} | ${chartContext.takeProfit2}`,
       `• **Risk / Reward:** ${chartContext.riskToReward}`,
       '',
       `**Decision Rationale:** ${chartContext.whyRecommendation || 'Evaluated using chart structure, key support/resistance, and EMA/momentum alignment.'}`,
-      '',
-      `**Live Market Comparison (${spec.symbol}):** Current live spot is **${formatMarketPrice(sig.livePrice, spec.decimals, spec.unitPrefix ?? '')}** with committed **${sig.recommendation}** bias on ${mtf.recommendedTimeframe}.`,
+      `*Risk Note: Setup confidence measures technical indicator confluence, not guaranteed probability of profit.*`,
     ].join('\n');
   }
 
-  // 2. User asking for best opportunities across ALL live markets
   if (
     allMarkets &&
     allMarkets.length > 0 &&
-    /\b(all market|best\s+(pair|coin|stock|setup|trade|signal|opportunity)|top\s+(setup|pick|mover)|which\s+(pair|market|coin))\b/i.test(lower)
+    /\b(all market|best\s+(pair|coin|stock|setup|trade|signal|opportunity)|top\s+(setup|pick|mover)|which\s+(pair|market|coin))\b/i.test(
+      lower
+    )
   ) {
-    const ranked = [...allMarkets]
-      .sort((a, b) => (b.signalConfidence ?? 70) - (a.signalConfidence ?? 70))
+    const directional = allMarkets.filter((q) => q.signal === 'BUY' || q.signal === 'SELL');
+    const pool = directional.length > 0 ? directional : allMarkets;
+    const ranked = [...pool]
+      .sort((a, b) => (b.signalConfidence ?? 50) - (a.signalConfidence ?? 50))
       .slice(0, 5);
 
     const lines = ranked.map((q) => {
       const priceStr = formatMarketPrice(q.price, q.decimals, q.unitPrefix);
-      return `• **${q.symbol}** (${priceStr}) — **${q.signal || 'BUY'}** | Stability: **${q.signalConfidence ?? 75}%** | Est. TP1: **+${q.tp1ProfitPercent ?? 1.5}%** (*Best on ${q.bestTimeframe || '15m'}*)`;
+      return `• **${q.symbol}** (${priceStr}) — **${q.signal || 'HOLD'}** | Alignment: **${q.signalConfidence ?? 55}%**${
+        q.tp1ProfitPercent ? ` | Est. Target: **+${q.tp1ProfitPercent}%**` : ' | Conflicting Indicators'
+      }`;
     });
 
     return [
-      `**Top Committed Setups Across All 19 Live Markets (Closed 1h Structure):**`,
+      `**Top Locked Setups Across All 19 Live Markets (Completed 1h Candles):**`,
       ...lines,
       '',
-      `**Recommended Execution Timeframe:** **15m** (Precision Intraday) or **1h** (Maximum Profit & Stability) — avoids 1-minute chop while maintaining 1:2.4 to 1:4.0 R:R targets.`,
-      `*Risk Note: Always respect the Stop Loss level and use strict position sizing.*`,
+      `**Risk Discipline:** Setups with conflicting indicators strictly output **HOLD** instead of forcing an entry. Signals stay locked until candle close.`,
+      `*Predictions are never guaranteed; always enforce your Stop Loss.*`,
     ].join('\n');
   }
 
-  // 3. User asking specifically about best timeframe
-  if (/\b(time\s?frame|which\s+tf|1m\s+vs|best\s+for\s+profit)\b/i.test(lower)) {
-    const matrixLines = mtf.timeframeComparison.map(
-      (row) =>
-        `• **${row.timeframe}** (${row.stabilityRating}): **${row.recommendation}** | Target Potential **+${row.tp1ProfitPercent}% / +${row.tp2ProfitPercent}%** (${row.riskReward})`
-    );
-    return [
-      `**Timeframe Performance Breakdown for ${spec.symbol}:**`,
-      ...matrixLines,
-      '',
-      `**Verdict:** Use **${mtf.recommendedTimeframe}** as your primary execution chart. **15m** gives the best intraday balance of speed and clean structure, while **1h** delivers our highest stability & profit factor. Reserve **1m** strictly for timing entries in the same **${sig.recommendation}** direction.`,
-    ].join('\n');
-  }
+  const priceDisplay =
+    livePrice !== null
+      ? formatMarketPrice(livePrice, spec.decimals, spec.unitPrefix ?? '')
+      : locked.entryPrice;
 
-  // 4. Default Live Instrument Trade Plan (BUY/SELL, Entry, SL, TP1, TP2, Real Indicators)
-  const priceStr = formatMarketPrice(sig.livePrice, spec.decimals, spec.unitPrefix ?? '');
+  const warningBlock = divergence.hasWarning && divergence.message ? [`⚠️ **${divergence.message}**`, ''] : [];
+  const startUtc = locked.startTime.substring(11, 16) + ' UTC';
+  const expiryUtc = locked.expiryTime.substring(11, 16) + ' UTC';
+
   return [
-    `**${spec.symbol} (${tf}) Live Trade Plan — Committed ${sig.recommendation}**`,
-    `• **Current Live Price:** \`${priceStr}\``,
-    `• **Market Bias:** **${sig.recommendation}** (${sig.trendStrength} ${sig.indicators.marketPhase} • Higher-TF 1h Anchor: **${sig.indicators.higherTimeframeBias}**) — *${sig.confidence}% Stability*`,
-    `• **Entry Zone:** \`${sig.entryZone}\``,
-    `• **Stop Loss (SL):** \`${sig.stopLoss}\` (-${sig.riskPercent}% risk)`,
-    `• **Take Profit 1:** \`${sig.takeProfit1}\` (+${sig.tp1ProfitPercent}%)`,
-    `• **Take Profit 2:** \`${sig.takeProfit2}\` (+${sig.tp2ProfitPercent}%)`,
-    `• **Risk / Reward:** \`${sig.riskReward}\``,
+    `**${spec.symbol} (${locked.timeframeLabel}) — Locked Signal: **${locked.recommendation}****`,
+    ...warningBlock,
+    `• **Status:** LOCKED (${startUtc} → ${expiryUtc}) • **Trend:** ${locked.marketTrend}`,
+    `• **Live Price:** \`${priceDisplay}\` | **Locked Entry:** \`${locked.entryPrice}\``,
+    `• **Target Price:** \`${locked.targetPrice}\`${locked.tp2Numeric ? ` | TP2: \`${locked.targetPrice2}\`` : ''}`,
+    `• **Stop Loss:** \`${locked.stopLoss}\` | **Risk/Reward:** \`${locked.riskToReward}\``,
+    `• **Technical Confidence:** ${locked.confidenceScore}% *(Indicator alignment score — not win probability)*`,
     '',
-    `**Closed-Candle Proof (${sig.candlesAnalyzed} bars):** EMA20 (${sig.indicators.ema20}) ${
-      sig.indicators.ema20 > sig.indicators.ema50 ? '>' : '<'
-    } EMA50 (${sig.indicators.ema50}) • RSI(14): **${sig.indicators.rsi14}** • ATR(14): ${sig.indicators.atr14}`,
-    `**Optimal Timeframe Suggestion:** Calculated best on **${mtf.recommendedTimeframe}** (${mtf.advisorSummary.split('. ')[1] || 'stronger trend stability & larger targets than 1m'}).`,
-    `*Disclaimer: Trading carries risk. Never risk more than 1–2% per trade and always honor your Stop Loss.*`,
+    `**Completed-Candle Proof (${locked.candlesAnalyzed} bars):**`,
+    `• RSI(14): **${locked.indicators.rsi14}** (${locked.indicators.rsiState}) | MACD: **${locked.indicators.macdBias}**`,
+    `• EMA 9/21/50: \`${locked.indicators.ema9}\` / \`${locked.indicators.ema21}\` / \`${locked.indicators.ema50}\`${
+      locked.indicators.ema200 !== null ? ` / EMA200: \`${locked.indicators.ema200}\`` : ' *(EMA200 <200 bars)*'
+    }`,
+    `• Candlestick: ${locked.indicators.candlestickPattern} | ATR Volatility: ${locked.indicators.volatilityRegime}`,
+    `• **Reasoning:** ${locked.reasoning.summary}`,
+    `*${locked.riskWarning}*`,
   ].join('\n');
 }
 
@@ -199,7 +198,7 @@ export async function POST(request: NextRequest) {
     }
 
     const spec = detectInstrumentInText(message, context.activeSymbol);
-    const tf = detectTimeframeInText(message, context.activeTimeframe || '15m');
+    const tfSpec = getTimeframeSpec(detectTimeframeInText(message, context.activeTimeframe || '1h'));
 
     const wantsAllMarkets = /\b(all market|best\s+(pair|coin|stock|setup|trade|signal|opportunity)|top\s+(setup|pick|mover)|which\s+(pair|market|coin))\b/i.test(
       message
@@ -210,7 +209,12 @@ export async function POST(request: NextRequest) {
       wantsAllMarkets ? fetchAllLiveMarkets() : Promise.resolve(null),
     ]);
 
-    const mtf = await analyzeMultiTimeframeSignal(spec, tf, singleQuote.livePrice);
+    const { signal: locked, divergence } = await getOrCreateLockedSignal(
+      spec,
+      tfSpec.id,
+      singleQuote.livePrice,
+      singleQuote.source
+    );
 
     const geminiKey = userApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     let replyText = '';
@@ -231,7 +235,7 @@ export async function POST(request: NextRequest) {
               .slice(0, 12)
               .map(
                 (q) =>
-                  `${q.symbol}: price=${q.price}, 24hChg=${q.changePercent}%, signal=${q.signal}, stability=${q.signalConfidence}%, tp1=+${q.tp1ProfitPercent}%, bestTf=${q.bestTimeframe}`
+                  `${q.symbol}: price=${q.price}, 24hChg=${q.changePercent}%, signal=${q.signal}, alignment=${q.signalConfidence}%`
               )
               .join('\n')}`
           : '';
@@ -240,17 +244,18 @@ export async function POST(request: NextRequest) {
           ? `\nUSER'S LAST UPLOADED CHART ANALYSIS:\n${JSON.stringify(context.lastChartAnalysis)}`
           : '';
 
-        const prompt = `You are Rynex AI Copilot — an institutional trading desk assistant built inside the Rynex Trader platform.
+        const prompt = `You are Rynex AI Copilot — an institutional risk-first trading assistant inside Rynex Trader.
 RULES:
-1. Keep responses crisp, structured with bullet points, and directly actionable.
-2. When giving a signal for live markets, strictly commit to BUY or SELL matching the LIVE QUANTITATIVE ENGINE below (do NOT contradict BUY with HOLD or SELL, and do NOT invent fake prices — use only the exact verified prices/levels below).
-3. Always mention Stop Loss and Take Profit risk management and never guarantee 100% no-loss profits.
-4. Explicitly recommend 15m (Best Intraday Precision) or 1h (Best Profit & Lowest Noise) when discussing timeframe efficiency.
+1. Keep responses structured and concise.
+2. Respect the LOCKED PREDICTION below — NEVER contradict its locked recommendation (${locked.recommendation}) for the active candle window (${locked.startTime} to ${locked.expiryTime}).
+3. If there is a live divergence warning, state it clearly as a separate warning while noting the original locked signal remains until candle close.
+4. Distinguish prediction confidence (indicator alignment score) from probability of profit, and explicitly state predictions are not guaranteed.
+5. Never invent indicator readings or prices not present in the verified JSON below.
 
-VERIFIED LIVE QUANTITATIVE ENGINE DATA FOR ${spec.symbol} (${tf}):
-${JSON.stringify(mtf.activeSignal)}
-RECOMMENDED TIMEFRAME: ${mtf.recommendedTimeframe}
-TIMEFRAME COMPARISON: ${JSON.stringify(mtf.timeframeComparison)}
+VERIFIED LOCKED SIGNAL FOR ${spec.symbol} (${tfSpec.label}):
+${JSON.stringify(locked)}
+LIVE PRICE CHECK: ${singleQuote.livePrice}
+DIVERGENCE ALERT: ${JSON.stringify(divergence)}
 ${marketSnapshotBlock}
 ${uploadedChartBlock}
 
@@ -275,8 +280,9 @@ Respond concisely in markdown:`;
       replyText = buildQuantitativeReply({
         message,
         spec,
-        tf,
-        mtf,
+        locked,
+        divergence,
+        livePrice: singleQuote.livePrice,
         allMarkets,
         chartContext: context.lastChartAnalysis,
       });
@@ -284,15 +290,14 @@ Respond concisely in markdown:`;
 
     const topPick =
       wantsAllMarkets && allMarkets && allMarkets.length > 0
-        ? [...allMarkets].sort((a, b) => (b.signalConfidence ?? 70) - (a.signalConfidence ?? 70))[0]
+        ? [...allMarkets].sort((a, b) => (b.signalConfidence ?? 50) - (a.signalConfidence ?? 50))[0]
         : null;
 
     return NextResponse.json({
       reply: replyText,
       detectedSymbol: topPick ? topPick.symbol : spec.symbol,
-      detectedTimeframe: topPick ? topPick.bestTimeframe || '1h' : tf,
-      signal: topPick ? topPick.signal || 'BUY' : mtf.activeSignal.recommendation,
-      recommendedTimeframe: mtf.recommendedTimeframe,
+      detectedTimeframe: topPick ? topPick.bestTimeframe || '1h' : tfSpec.id,
+      signal: topPick ? topPick.signal || 'HOLD' : locked.recommendation,
       engineUsed,
       timestamp: new Date().toISOString(),
     });

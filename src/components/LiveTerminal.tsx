@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react';
 import {
   TrendingUp,
   TrendingDown,
+  MinusCircle,
   Clock,
   Sparkles,
   RefreshCw,
@@ -11,11 +12,13 @@ import {
   Crosshair,
   ShieldAlert,
   ArrowRight,
-  Radio,
+  Lock,
+  AlertTriangle,
   Zap,
   Info,
-  Award,
   Activity,
+  History,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   MARKET_INSTRUMENTS,
@@ -26,9 +29,16 @@ import {
   findInstrumentSpec,
 } from '@/lib/markets';
 import {
-  MultiTimeframeAnalysisResponse,
-  QuantitativeSignalResult,
+  SUPPORTED_TIMEFRAMES,
+  LockedSignalPrediction,
+  LiveDivergenceAlert,
+  evaluateLiveDivergence,
 } from '@/lib/technical-engine';
+import {
+  getClientActiveLockedSignal,
+  saveClientLockedSignal,
+  loadClientSignalHistory,
+} from '@/lib/storage';
 
 interface LiveTerminalProps {
   onCaptureScreenshotForAI?: (instrument: string, timeframe?: string) => void;
@@ -45,33 +55,102 @@ const CATEGORY_FILTER_OPTIONS: Array<{ id: MarketCategoryFilter; label: string }
   { id: 'Stocks', label: 'Stocks & Indices' },
 ];
 
+function formatCountdown(msRemaining: number): string {
+  if (msRemaining <= 0) return '00:00:00';
+  const totalSecs = Math.floor(msRemaining / 1000);
+  const hrs = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+// Isolated 1-second timer component so TradingView chart never re-renders every second
+const SignalCountdownTimer = memo(function SignalCountdownTimer({
+  startTime,
+  expiryTime,
+  nextAnalysisTime,
+  onExpired,
+}: {
+  startTime: string;
+  expiryTime: string;
+  nextAnalysisTime: string;
+  onExpired: () => void;
+}) {
+  const [remainingMs, setRemainingMs] = useState<number>(() =>
+    Math.max(0, Date.parse(expiryTime) - Date.now())
+  );
+  const expiredFiredRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const expiryMs = Date.parse(expiryTime);
+    const tick = () => {
+      const diff = Math.max(0, expiryMs - Date.now());
+      setRemainingMs(diff);
+      if (diff === 0 && expiredFiredRef.current !== expiryTime) {
+        expiredFiredRef.current = expiryTime;
+        onExpired();
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [expiryTime, onExpired]);
+
+  const isActive = remainingMs > 0;
+  const startUtc = startTime.substring(11, 19) + ' UTC';
+  const expiryUtc = nextAnalysisTime.substring(11, 19) + ' UTC';
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs">
+      <div
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold border ${
+          isActive
+            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+            : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+        }`}
+      >
+        <span
+          className={`w-2 h-2 rounded-full ${
+            isActive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+          }`}
+        />
+        <span>{isActive ? 'ACTIVE • LOCKED' : 'EXPIRED'}</span>
+      </div>
+
+      <div className="px-2.5 py-1 rounded-lg bg-slate-950/90 border border-slate-800 font-mono flex items-center gap-1.5">
+        <Clock className="w-3.5 h-3.5 text-cyan-400" />
+        <span className="text-slate-400">Expires in:</span>
+        <span className="text-white font-extrabold">{formatCountdown(remainingMs)}</span>
+      </div>
+
+      <div className="text-[11px] font-mono text-slate-400 flex items-center gap-2">
+        <span>Start: {startUtc}</span>
+        <span>•</span>
+        <span>Next Analysis: {expiryUtc}</span>
+      </div>
+    </div>
+  );
+});
+
 export const LiveTerminal: React.FC<LiveTerminalProps> = ({
   onCaptureScreenshotForAI,
   externalSymbol,
   externalTimeframe,
   liveQuotes = [],
 }) => {
-  const timeframes = useMemo(
-    () => [
-      { label: '1m', name: '1 Minute', interval: '1', note: 'Fast Scalping (High Noise)', recommended: false },
-      { label: '5m', name: '5 Minutes', interval: '5', note: 'Intraday Scalp', recommended: false },
-      { label: '15m', name: '15 Minutes', interval: '15', note: 'Best All-Round Intraday', recommended: true },
-      { label: '30m', name: '30 Minutes', interval: '30', note: 'Intraday Swing', recommended: false },
-      { label: '1h', name: '1 Hour', interval: '60', note: 'Best Profit & Stability', recommended: true },
-      { label: '4h', name: '4 Hours', interval: '240', note: 'Macro Swing', recommended: false },
-      { label: '1D', name: 'Daily', interval: 'D', note: 'Position Trend', recommended: false },
-    ],
-    []
-  );
-
   const [categoryFilter, setCategoryFilter] = useState<MarketCategoryFilter>('All');
   const [selectedSpec, setSelectedSpec] = useState<MarketInstrumentSpec>(MARKET_INSTRUMENTS[0]);
-  // Default to 15m (Recommended Sweet Spot) while keeping 1m prominently clickable for every chart
-  const [selectedTf, setSelectedTf] = useState(timeframes[2]);
+  // Default to 1h (1 Hour) for clean candle-locked prediction window, all 7 TFs selectable
+  const [selectedTf, setSelectedTf] = useState(SUPPORTED_TIMEFRAMES[4]);
   const [livePrice, setLivePrice] = useState<number>(MARKET_INSTRUMENTS[0].fallbackPrice);
-  const [priceSource, setPriceSource] = useState<string>('Closed-Candle OHLCV Core');
   const [isLoadingSignal, setIsLoadingSignal] = useState(false);
-  const [mtfData, setMtfData] = useState<MultiTimeframeAnalysisResponse | null>(null);
+
+  const [lockedSignal, setLockedSignal] = useState<LockedSignalPrediction | null>(null);
+  const [divergence, setDivergence] = useState<LiveDivergenceAlert | null>(null);
+  const [signalHistory, setSignalHistory] = useState<LockedSignalPrediction[]>([]);
+  const [showReasoningDetails, setShowReasoningDetails] = useState(true);
+
+  const inFlightPairRef = useRef<string | null>(null);
 
   // Sync external symbol / timeframe clicks
   useEffect(() => {
@@ -81,13 +160,16 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
       setCategoryFilter(found.category);
       setSelectedSpec(found);
       if (externalTimeframe) {
-        const tfFound = timeframes.find((t) => t.label === externalTimeframe);
+        const tfFound = SUPPORTED_TIMEFRAMES.find((t) => t.id === externalTimeframe);
         if (tfFound) setSelectedTf(tfFound);
-      } else {
-        setSelectedTf(timeframes[2]); // 15m optimal intraday default
       }
     }
-  }, [externalSymbol, externalTimeframe, timeframes]);
+  }, [externalSymbol, externalTimeframe]);
+
+  // Load saved signal history on mount
+  useEffect(() => {
+    setSignalHistory(loadClientSignalHistory());
+  }, []);
 
   const filteredInstruments = useMemo(() => {
     if (categoryFilter === 'All') return MARKET_INSTRUMENTS;
@@ -99,54 +181,127 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
     [liveQuotes, selectedSpec.symbol]
   );
 
+  // Update live price ticker + check divergence WITHOUT mutating lockedSignal
   useEffect(() => {
-    if (matchedQuote) {
-      setLivePrice(matchedQuote.price);
+    if (!matchedQuote) return;
+    setLivePrice(matchedQuote.price);
+    if (lockedSignal && lockedSignal.instrument === selectedSpec.symbol) {
+      setDivergence(evaluateLiveDivergence(lockedSignal, matchedQuote.price));
     }
-  }, [matchedQuote]);
+  }, [matchedQuote, lockedSignal, selectedSpec.symbol]);
 
-  const fetchLiveSignal = useCallback(async (spec: MarketInstrumentSpec, tfLabel: string) => {
-    setIsLoadingSignal(true);
-    try {
-      const res = await fetch(
-        `/api/live-signal?instrument=${encodeURIComponent(spec.symbol)}&timeframe=${encodeURIComponent(tfLabel)}`,
-        { cache: 'no-store' }
-      );
-      if (res.ok) {
-        const data: MultiTimeframeAnalysisResponse & { priceSource?: string } = await res.json();
-        setMtfData(data);
-        if (data.activeSignal?.livePrice) {
-          setLivePrice(data.activeSignal.livePrice);
-        }
-        if (data.priceSource || data.activeSignal?.dataSource) {
-          setPriceSource(data.activeSignal?.dataSource || data.priceSource || 'Live Feed');
+  const loadLockedSignalForWindow = useCallback(
+    async (spec: MarketInstrumentSpec, tfId: string, forceServerCheck = false) => {
+      const requestTag = `${spec.symbol}::${tfId}`;
+
+      // 1. Check client active lock first: never regenerate if current candle hasn't expired
+      if (!forceServerCheck) {
+        const clientActive = getClientActiveLockedSignal(spec.symbol, tfId);
+        if (clientActive) {
+          setLockedSignal(clientActive);
+          setLivePrice((prev) => prev || clientActive.entryNumeric);
+          setDivergence(evaluateLiveDivergence(clientActive, matchedQuote?.price ?? clientActive.entryNumeric));
+          return;
         }
       }
-    } catch (e) {
-      console.warn('Live signal fetch warning:', e);
-    } finally {
-      setIsLoadingSignal(false);
-    }
-  }, []);
 
+      // 2. Prevent duplicate concurrent calls for the exact same (symbol, tf)
+      if (inFlightPairRef.current === requestTag) return;
+      inFlightPairRef.current = requestTag;
+      setIsLoadingSignal(true);
+
+      try {
+        const res = await fetch(
+          `/api/live-signal?instrument=${encodeURIComponent(spec.symbol)}&timeframe=${encodeURIComponent(tfId)}`,
+          { cache: 'no-store' }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const sig: LockedSignalPrediction = data.activeSignal;
+          saveClientLockedSignal(sig);
+          setLockedSignal(sig);
+          if (typeof data.livePrice === 'number') {
+            setLivePrice(data.livePrice);
+          }
+          setDivergence(data.divergence || null);
+          if (Array.isArray(data.history) && data.history.length > 0) {
+            setSignalHistory((prev) => {
+              const merged = [...data.history, ...prev];
+              const uniq = new Map<string, LockedSignalPrediction>();
+              for (const item of merged) {
+                if (!uniq.has(item.lockKey)) uniq.set(item.lockKey, item);
+              }
+              return Array.from(uniq.values()).slice(0, 30);
+            });
+          } else {
+            setSignalHistory(loadClientSignalHistory());
+          }
+        }
+      } catch (e) {
+        console.warn('Locked signal fetch error:', e);
+      } finally {
+        if (inFlightPairRef.current === requestTag) {
+          inFlightPairRef.current = null;
+        }
+        setIsLoadingSignal(false);
+      }
+    },
+    [matchedQuote?.price]
+  );
+
+  // Load locked prediction when symbol or timeframe changes
   useEffect(() => {
-    fetchLiveSignal(selectedSpec, selectedTf.label);
-    const interval = setInterval(() => {
-      fetchLiveSignal(selectedSpec, selectedTf.label);
-    }, 20000);
+    loadLockedSignalForWindow(selectedSpec, selectedTf.id, false);
+  }, [selectedSpec, selectedTf.id, loadLockedSignalForWindow]);
+
+  // Periodically check ONLY /api/live-price while signal is locked to detect divergence warnings
+  useEffect(() => {
+    const checkLiveDivergence = async () => {
+      if (!lockedSignal) return;
+      // If locked window expired, automatically trigger next candle analysis once
+      if (Date.now() >= Date.parse(lockedSignal.expiryTime)) {
+        loadLockedSignalForWindow(selectedSpec, selectedTf.id, true);
+        return;
+      }
+      try {
+        const res = await fetch(
+          `/api/live-price?instrument=${encodeURIComponent(selectedSpec.symbol)}`,
+          { cache: 'no-store' }
+        );
+        if (res.ok) {
+          const d = await res.json();
+          if (typeof d.livePrice === 'number') {
+            setLivePrice(d.livePrice);
+            setDivergence(evaluateLiveDivergence(lockedSignal, d.livePrice));
+          }
+        }
+      } catch {
+        // Ignore transient network errors during divergence poll
+      }
+    };
+
+    const interval = setInterval(checkLiveDivergence, 15000);
     return () => clearInterval(interval);
-  }, [selectedSpec, selectedTf.label, fetchLiveSignal]);
+  }, [lockedSignal, selectedSpec, selectedTf.id, loadLockedSignalForWindow]);
 
-  const activeSignal: QuantitativeSignalResult | null = mtfData?.activeSignal || null;
-  const isBuy = activeSignal ? activeSignal.recommendation === 'BUY' : true;
+  const handleTimerExpired = useCallback(() => {
+    // Only fetch new analysis once candle window has genuinely expired
+    loadLockedSignalForWindow(selectedSpec, selectedTf.id, true);
+  }, [selectedSpec, selectedTf.id, loadLockedSignalForWindow]);
 
-  const badgeColor = isBuy
-    ? 'bg-emerald-500 text-slate-950 font-black shadow-emerald-500/25'
-    : 'bg-rose-500 text-white font-black shadow-rose-500/25';
+  const rec = lockedSignal?.recommendation || 'HOLD';
+  const isBuy = rec === 'BUY';
+  const isSell = rec === 'SELL';
+
+  const heroBadgeStyles = isBuy
+    ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/30'
+    : isSell
+    ? 'bg-rose-500 text-white shadow-rose-500/30'
+    : 'bg-slate-600 text-slate-100 shadow-slate-700/30';
 
   return (
     <div className="space-y-4">
-      {/* Market Category Selector + Timeframe Switcher (keeping 1m + highlighting 15m/1h Optimal) */}
+      {/* Market Category Selector + All 7 Timeframes (1m, 5m, 15m, 30m, 1h, 4h, 1D) */}
       <div className="bg-slate-900/80 p-3.5 rounded-2xl border border-slate-800 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Category Filter Pills */}
@@ -170,47 +325,37 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
             ))}
           </div>
 
-          {/* TIMEFRAME SELECTOR (1m preserved + 15m/1h Best Accuracy & Profit highlighted) */}
+          {/* 7 Supported Timeframes (Control Prediction Validity Window) */}
           <div className="flex items-center gap-1 overflow-x-auto bg-slate-950/80 p-1 rounded-xl border border-slate-800 self-start lg:self-auto">
-            <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 px-2 py-0.5">
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 px-2 py-0.5 whitespace-nowrap">
               <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              <span>TF:</span>
+              <span>PREDICTION TF:</span>
             </div>
 
-            {timeframes.map((tf) => {
-              const is1m = tf.label === '1m';
-              const isActive = selectedTf.label === tf.label;
-
+            {SUPPORTED_TIMEFRAMES.map((tf) => {
+              const isActive = selectedTf.id === tf.id;
               return (
                 <button
-                  key={tf.label}
+                  key={tf.id}
                   onClick={() => setSelectedTf(tf)}
                   className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 whitespace-nowrap ${
                     isActive
-                      ? tf.recommended
-                        ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/30'
-                        : is1m
-                        ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/30'
-                        : 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                      : tf.recommended
-                      ? 'bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50 border border-emerald-800/40'
-                      : is1m
+                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                      : tf.id === '1m'
                       ? 'bg-cyan-950/40 text-cyan-300 hover:bg-cyan-900/50 border border-cyan-800/40'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                   }`}
-                  title={`${tf.name} (${tf.note})`}
+                  title={`${tf.label} — ${tf.horizonDescription}`}
                 >
-                  {is1m && <Zap className="w-3 h-3 text-cyan-400 fill-cyan-400" />}
-                  {tf.recommended && <Award className="w-3 h-3" />}
-                  <span>{tf.label}</span>
-                  {tf.recommended && <span className="text-[9px] uppercase opacity-80">Best</span>}
+                  {tf.id === '1m' && <Zap className="w-3 h-3 text-cyan-400" />}
+                  <span>{tf.id}</span>
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* All Instruments Bar with Live Prices & Committed Signal Pills */}
+        {/* All Instruments Bar */}
         <div className="flex items-center gap-1.5 overflow-x-auto pt-2 border-t border-slate-800/80 pb-1">
           {filteredInstruments.map((spec) => {
             const q = liveQuotes.find((item) => item.symbol === spec.symbol);
@@ -231,263 +376,404 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                     {formatMarketPrice(q.price, q.decimals, q.unitPrefix)}
                   </span>
                 )}
-                {q?.signal && (
-                  <span
-                    className={`text-[9px] font-black px-1 py-0.2 rounded ${
-                      active
-                        ? 'bg-white/20 text-white'
-                        : q.signal === 'BUY'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-rose-500/20 text-rose-300'
-                    }`}
-                  >
-                    {q.signal}
-                  </span>
-                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* COMMITTED MULTI-CANDLE SIGNAL BAR (BUY MEANS BUY, SELL MEANS SELL — ZERO HOLD FLIP-FLOPPING) */}
-      <div className="bg-gradient-to-r from-slate-900/95 via-slate-950/95 to-slate-900/95 border border-slate-800/90 rounded-2xl p-4 shadow-xl space-y-3.5">
-        {activeSignal ? (
+      {/* LOCKED PREDICTION SIGNAL DASHBOARD */}
+      <div className="bg-gradient-to-br from-slate-900/95 via-slate-950/95 to-slate-900/95 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
+        {lockedSignal ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Left: Committed Signal Badge & Price */}
-              <div className="flex items-center gap-4">
-                <div className="flex flex-col">
-                  <span className="text-[10px] uppercase font-bold tracking-widest text-slate-400 flex items-center gap-1.5 whitespace-nowrap">
-                    <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
-                    <span>
-                      COMMITTED {selectedSpec.symbol} ({selectedTf.label}) SIGNAL • HTF ANCHOR:{' '}
-                      {activeSignal.indicators.higherTimeframeBias}
-                    </span>
+            {/* Top Status Row: Lock Status, Countdown Timer, Next Analysis Time */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+              <div className="flex items-center gap-2 text-xs text-slate-300 font-semibold">
+                <Lock className="w-4 h-4 text-cyan-400" />
+                <span>
+                  {lockedSignal.instrument} • {lockedSignal.timeframeLabel} Candle-Locked Prediction (
+                  {lockedSignal.horizonDescription})
+                </span>
+              </div>
+
+              <SignalCountdownTimer
+                startTime={lockedSignal.startTime}
+                expiryTime={lockedSignal.expiryTime}
+                nextAnalysisTime={lockedSignal.nextAnalysisTime}
+                onExpired={handleTimerExpired}
+              />
+            </div>
+
+            {/* Separate Market Condition Warning Banner (never alters original locked signal!) */}
+            {divergence?.hasWarning && divergence.message && (
+              <div
+                className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                  divergence.severity === 'invalidation'
+                    ? 'bg-rose-950/50 border-rose-500/60 text-rose-200'
+                    : divergence.severity === 'target_hit'
+                    ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
+                    : 'bg-amber-950/50 border-amber-500/50 text-amber-200'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold uppercase tracking-wider text-[11px]">
+                    Separate Live Market Warning (Original Signal Locked Until Close)
+                  </div>
+                  <p className="leading-relaxed">{divergence.message}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Main Signal Display + Key Trade Parameters */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-center">
+              {/* Big Hero Signal Badge & Trend */}
+              <div className="xl:col-span-4 flex items-center gap-4">
+                <div
+                  className={`px-6 py-4 rounded-2xl shadow-xl flex flex-col items-center justify-center min-w-[130px] ${heroBadgeStyles}`}
+                >
+                  <div className="flex items-center gap-1.5 text-2xl font-black tracking-wide">
+                    {isBuy && <TrendingUp className="w-6 h-6" />}
+                    {isSell && <TrendingDown className="w-6 h-6" />}
+                    {!isBuy && !isSell && <MinusCircle className="w-6 h-6" />}
+                    <span>{lockedSignal.recommendation}</span>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-widest opacity-80 mt-0.5">
+                    {lockedSignal.timeframeLabel} Lock
                   </span>
-                  <div className="flex items-center gap-3 mt-1">
-                    <span className={`text-base sm:text-lg px-3.5 py-1 rounded-xl shadow-lg flex items-center gap-1.5 whitespace-nowrap ${badgeColor}`}>
-                      {isBuy ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
-                      <span>{activeSignal.recommendation}</span>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-xs text-slate-400">
+                    Live Price:{' '}
+                    <span className="font-mono font-bold text-white text-sm">
+                      {formatMarketPrice(livePrice, selectedSpec.decimals, selectedSpec.unitPrefix ?? '')}
                     </span>
-                    <div>
-                      <div className="font-mono font-bold text-white text-sm sm:text-base whitespace-nowrap">
-                        {formatMarketPrice(livePrice, selectedSpec.decimals, selectedSpec.unitPrefix ?? '')}
-                      </div>
-                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5 whitespace-nowrap">
-                        <span>{activeSignal.trendStrength} {activeSignal.indicators.marketPhase}</span>
-                        <span>•</span>
-                        <span className="text-cyan-400 font-semibold">{activeSignal.confidence}% Stability</span>
-                      </div>
-                    </div>
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    Market Trend:{' '}
+                    <span
+                      className={`font-bold ${
+                        lockedSignal.marketTrend === 'Bullish'
+                          ? 'text-emerald-400'
+                          : lockedSignal.marketTrend === 'Bearish'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      {lockedSignal.marketTrend}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-400">
+                    Alignment Score:{' '}
+                    <span className="font-mono font-bold text-cyan-300">
+                      {lockedSignal.confidenceScore}%
+                    </span>
+                    <span className="block text-[10px] text-slate-500">
+                      (Indicator alignment — not win probability)
+                    </span>
                   </div>
                 </div>
+              </div>
 
-                <div className="hidden xl:block h-11 w-[1px] bg-slate-800" />
+              {/* Execution Prices Grid */}
+              <div className="xl:col-span-6 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800">
+                  <span className="text-[10px] font-semibold text-blue-400 flex items-center gap-1">
+                    <Crosshair className="w-3 h-3" /> Entry Price
+                  </span>
+                  <span className="font-mono text-sm font-bold text-white mt-1 block">
+                    {lockedSignal.entryPrice}
+                  </span>
+                </div>
 
-                <div className="hidden xl:block max-w-sm text-xs text-slate-300">
-                  <p className="leading-relaxed">{activeSignal.biasSummary}</p>
+                <div className="p-3 rounded-xl bg-slate-950/90 border border-rose-900/40">
+                  <span className="text-[10px] font-semibold text-rose-400 flex items-center gap-1">
+                    <ShieldAlert className="w-3 h-3" /> Stop Loss
+                  </span>
+                  <span className="font-mono text-sm font-bold text-rose-400 mt-1 block truncate" title={lockedSignal.stopLoss}>
+                    {lockedSignal.stopLoss}
+                  </span>
+                  {lockedSignal.riskPercent !== null && (
+                    <span className="text-[10px] font-mono text-rose-500/80">-{lockedSignal.riskPercent}% risk</span>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/90 border border-emerald-900/40">
+                  <span className="text-[10px] font-semibold text-emerald-400 flex items-center gap-1">
+                    <Target className="w-3 h-3" /> Target Price
+                  </span>
+                  <span className="font-mono text-sm font-bold text-emerald-400 mt-1 block truncate" title={lockedSignal.targetPrice}>
+                    {lockedSignal.targetPrice}
+                  </span>
+                  {lockedSignal.rewardPercent !== null && (
+                    <span className="text-[10px] font-mono text-emerald-500/80">
+                      +{lockedSignal.rewardPercent}% target
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-xl bg-blue-950/30 border border-blue-900/40">
+                  <span className="text-[10px] font-semibold text-cyan-300 flex items-center gap-1">
+                    <Zap className="w-3 h-3" /> Risk / Reward
+                  </span>
+                  <span className="font-mono text-sm font-extrabold text-cyan-200 mt-1 block truncate" title={lockedSignal.riskToReward}>
+                    {lockedSignal.riskToReward}
+                  </span>
+                  {lockedSignal.tp2Numeric !== null && (
+                    <span className="text-[10px] font-mono text-slate-400 block truncate">
+                      TP2: {lockedSignal.targetPrice2}
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {/* Middle: Real Swing/ATR Execution Levels (Entry, SL, TP1, TP2, R:R) */}
-              <div className="flex flex-wrap items-stretch gap-2 text-xs">
-                <div className="px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800/80 min-w-[135px]">
-                  <span className="text-[10px] font-semibold text-blue-400 flex items-center gap-1 whitespace-nowrap">
-                    <Crosshair className="w-3 h-3" />
-                    Entry Zone:
-                  </span>
-                  <span className="font-mono text-xs font-bold text-slate-200 mt-0.5 block whitespace-nowrap">
-                    {activeSignal.entryZone}
-                  </span>
-                </div>
-
-                <div className="px-3 py-2 rounded-xl bg-slate-950/80 border border-rose-900/40 min-w-[110px]">
-                  <span className="text-[10px] font-semibold text-rose-400 flex items-center gap-1 whitespace-nowrap">
-                    <ShieldAlert className="w-3 h-3" />
-                    Stop Loss (-{activeSignal.riskPercent}%):
-                  </span>
-                  <span className="font-mono text-xs font-bold text-rose-400 mt-0.5 block whitespace-nowrap">
-                    {activeSignal.stopLoss}
-                  </span>
-                </div>
-
-                <div className="px-3 py-2 rounded-xl bg-emerald-950/20 border border-emerald-900/40 min-w-[115px]">
-                  <span className="text-[10px] font-semibold text-emerald-400 flex items-center gap-1 whitespace-nowrap">
-                    <Target className="w-3 h-3" />
-                    TP 1 (+{activeSignal.tp1ProfitPercent}%):
-                  </span>
-                  <span className="font-mono text-xs font-bold text-emerald-400 mt-0.5 block whitespace-nowrap">
-                    {activeSignal.takeProfit1}
-                  </span>
-                </div>
-
-                <div className="px-3 py-2 rounded-xl bg-emerald-950/30 border border-emerald-700/40 min-w-[115px]">
-                  <span className="text-[10px] font-semibold text-emerald-300 flex items-center gap-1 whitespace-nowrap">
-                    <Target className="w-3 h-3" />
-                    TP 2 (+{activeSignal.tp2ProfitPercent}%):
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-emerald-300 mt-0.5 block whitespace-nowrap">
-                    {activeSignal.takeProfit2}
-                  </span>
-                </div>
-
-                <div className="px-3 py-2 rounded-xl bg-blue-950/30 border border-blue-900/40">
-                  <span className="text-[10px] font-semibold text-cyan-300 flex items-center gap-1 whitespace-nowrap">
-                    <Zap className="w-3 h-3" />
-                    Risk / Reward:
-                  </span>
-                  <span className="font-mono text-xs font-extrabold text-cyan-200 mt-0.5 block whitespace-nowrap">
-                    {activeSignal.riskReward}
-                  </span>
-                </div>
-              </div>
-
-              {/* Right: Refresh & Deep Vision */}
-              <div className="flex items-center gap-2 shrink-0">
+              {/* Action Buttons */}
+              <div className="xl:col-span-2 flex xl:flex-col items-stretch gap-2">
                 <button
-                  onClick={() => fetchLiveSignal(selectedSpec, selectedTf.label)}
-                  disabled={isLoadingSignal}
-                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-                  title="Refresh Closed-Candle Calculation"
+                  type="button"
+                  onClick={() => setShowReasoningDetails((v) => !v)}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition flex items-center justify-center gap-1.5"
                 >
-                  <RefreshCw className={`w-4 h-4 ${isLoadingSignal ? 'animate-spin text-cyan-400' : ''}`} />
+                  <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{showReasoningDetails ? 'Hide Analysis' : 'Show Analysis'}</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     if (onCaptureScreenshotForAI) {
-                      onCaptureScreenshotForAI(selectedSpec.symbol, selectedTf.label);
+                      onCaptureScreenshotForAI(selectedSpec.symbol, selectedTf.id);
                     }
                   }}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 transition"
+                  className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 transition flex items-center justify-center gap-1.5"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-                  <span>Deep Vision Analysis</span>
+                  <span>Vision Chart</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Real Closed-Candle Indicator Telemetry + Multi-Timeframe Advisor */}
-            <div className="pt-3 border-t border-slate-800/80 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
-              {/* Left 5 cols: Closed-Candle Indicator Proof */}
-              <div className="lg:col-span-5 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-                  <span className="text-slate-400 flex items-center gap-1 font-sans font-semibold">
-                    <Activity className="w-3.5 h-3.5 text-cyan-400" />
-                    Real Indicators ({activeSignal.candlesAnalyzed} closed bars):
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200">
-                    EMA20 {activeSignal.indicators.ema20 > activeSignal.indicators.ema50 ? '>' : '<'} EMA50
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200">
-                    RSI(14): {activeSignal.indicators.rsi14}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200">
-                    MACD: {activeSignal.indicators.macdHistogram >= 0 ? '+Bull' : '-Bear'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 leading-snug">
-                  {mtfData?.advisorSummary}
-                </p>
-              </div>
+            {/* Detailed Indicators & AI Reasoning Panel */}
+            {showReasoningDetails && (
+              <div className="pt-4 border-t border-slate-800/80 space-y-3">
+                {/* All Required Real Indicators Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">RSI (14)</span>
+                    <span className="font-mono font-bold text-white">{lockedSignal.indicators.rsi14}</span>
+                    <span className="text-[10px] text-cyan-400 block">{lockedSignal.indicators.rsiState}</span>
+                  </div>
 
-              {/* Right 7 cols: Timeframe Performance & Profit Matrix */}
-              {mtfData?.timeframeComparison && (
-                <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                  {mtfData.timeframeComparison.map((row) => {
-                    const isCurrent = selectedTf.label === row.timeframe;
-                    const isRec = row.timeframe === mtfData.recommendedTimeframe;
-                    return (
-                      <button
-                        key={row.timeframe}
-                        type="button"
-                        onClick={() => {
-                          const targetTf = timeframes.find((t) => t.label === row.timeframe);
-                          if (targetTf) setSelectedTf(targetTf);
-                        }}
-                        title={row.reason}
-                        className={`text-left p-2 rounded-xl border transition ${
-                          isCurrent
-                            ? 'bg-blue-950/60 border-blue-500 ring-1 ring-blue-500/40'
-                            : isRec
-                            ? 'bg-emerald-950/25 border-emerald-700/60 hover:border-emerald-500'
-                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-extrabold font-mono text-white">
-                            {row.timeframe}
-                          </span>
-                          <span
-                            className={`text-[9px] font-black px-1 py-0.2 rounded ${
-                              row.recommendation === 'BUY'
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : 'bg-rose-500/20 text-rose-300'
-                            }`}
-                          >
-                            {row.recommendation}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-mono text-emerald-400 mt-1">
-                          +{row.tp1ProfitPercent}% / +{row.tp2ProfitPercent}%
-                        </div>
-                        <div
-                          className={`text-[9px] font-semibold mt-0.5 truncate ${
-                            isRec
-                              ? 'text-emerald-300'
-                              : row.recommended
-                              ? 'text-cyan-300'
-                              : row.stabilityRating === 'Noisy / Micro'
-                              ? 'text-amber-400'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          {isRec ? '★ Best Calculation' : row.stabilityRating}
-                        </div>
-                      </button>
-                    );
-                  })}
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">MACD (12,26,9)</span>
+                    <span className="font-mono font-bold text-white">{lockedSignal.indicators.macdBias}</span>
+                    <span className="text-[10px] font-mono text-slate-400 block">
+                      H: {lockedSignal.indicators.macdHistogram}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">EMA 9 / 21</span>
+                    <span className="font-mono font-bold text-slate-200 block truncate">
+                      {lockedSignal.indicators.ema9}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 block truncate">
+                      {lockedSignal.indicators.ema21}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">EMA 50 / 200</span>
+                    <span className="font-mono font-bold text-slate-200 block truncate">
+                      {lockedSignal.indicators.ema50}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 block truncate">
+                      {lockedSignal.indicators.ema200 !== null ? lockedSignal.indicators.ema200 : 'N/A (<200)'}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">Support S1 / S2</span>
+                    <span className="font-mono font-bold text-emerald-300 block truncate">
+                      {lockedSignal.indicators.supportZones[0]}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 block truncate">
+                      {lockedSignal.indicators.supportZones[1] || '—'}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">Resistance R1 / R2</span>
+                    <span className="font-mono font-bold text-rose-300 block truncate">
+                      {lockedSignal.indicators.resistanceZones[0]}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 block truncate">
+                      {lockedSignal.indicators.resistanceZones[1] || '—'}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">Candlestick</span>
+                    <span className="font-semibold text-white block line-clamp-2" title={lockedSignal.indicators.candlestickPattern}>
+                      {lockedSignal.indicators.candlestickPattern}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <span className="text-slate-400 block">ATR &amp; Volume</span>
+                    <span className="font-mono font-bold text-white block">
+                      ATR {lockedSignal.indicators.atrPercent}%
+                    </span>
+                    <span className="text-[10px] text-slate-400 block truncate" title={lockedSignal.indicators.volume.summary}>
+                      {lockedSignal.indicators.volatilityRegime} Vol • {lockedSignal.indicators.volume.available ? `${lockedSignal.indicators.volume.ratio}x` : 'No Vol Feed'}
+                    </span>
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {/* AI Reasoning & Risk Non-Guarantee Box */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                  <div className="lg:col-span-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-slate-200 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Detailed AI Technical Reasoning ({lockedSignal.candlesAnalyzed} Completed Candles)</span>
+                    </div>
+                    <p className="text-slate-300 leading-relaxed">{lockedSignal.reasoning.summary}</p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      <strong>Structure &amp; Trend:</strong> {lockedSignal.reasoning.trendAnalysis}
+                    </p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      <strong>Candles &amp; Levels:</strong> {lockedSignal.reasoning.candlestickAndSR}
+                    </p>
+                    <p className="text-[11px] text-amber-300/90 leading-relaxed">
+                      <strong>Conflict Check:</strong> {lockedSignal.reasoning.conflictCheck}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-800/40 space-y-1.5">
+                    <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>Risk Management Disclaimer</span>
+                    </div>
+                    <p className="text-[11px] text-amber-200/80 leading-relaxed">
+                      {lockedSignal.riskWarning}
+                    </p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      {lockedSignal.confidenceNote}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </>
         ) : (
-          <div className="py-3 flex items-center gap-2 text-xs text-slate-400">
-            <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+          <div className="py-5 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <RefreshCw className={`w-4 h-4 text-cyan-400 ${isLoadingSignal ? 'animate-spin' : ''}`} />
             <span>
-              Evaluating multi-timeframe closed candles for {selectedSpec.symbol} ({selectedTf.label})...
+              Evaluating completed candles for {selectedSpec.symbol} ({selectedTf.label}) &amp; locking timeframe prediction...
             </span>
           </div>
         )}
       </div>
 
-      {/* Main TradingView Terminal Embed dynamically bound to selectedSpec & selectedTf */}
-      <div className="h-[640px] rounded-2xl overflow-hidden border border-slate-800 bg-[#0d1117] relative shadow-2xl">
+      {/* Main TradingView Terminal Embed */}
+      <div className="h-[600px] rounded-2xl overflow-hidden border border-slate-800 bg-[#0d1117] relative shadow-2xl">
         <iframe
-          key={`${selectedSpec.tvSymbol}-${selectedTf.interval}`}
+          key={`${selectedSpec.tvSymbol}-${selectedTf.tvInterval}`}
           src={`https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
             selectedSpec.tvSymbol
           )}&interval=${encodeURIComponent(
-            selectedTf.interval
+            selectedTf.tvInterval
           )}&theme=dark&style=1&timezone=exchange&withdateranges=1&hidesidetoolbar=0&symboledit=1&saveimage=1&toolbarbg=0a0e17&locale=en`}
           className="w-full h-full border-0"
-          title={`Live TradingView Chart - ${selectedSpec.symbol} (${selectedTf.name})`}
+          title={`Live TradingView Chart - ${selectedSpec.symbol} (${selectedTf.label})`}
           loading="lazy"
           allowFullScreen
         />
       </div>
 
-      {/* Quick Guidance Footer */}
-      <div className="p-3 bg-slate-900/60 border border-slate-800/80 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400">
-        <div className="flex items-center gap-2">
-          <Info className="w-4 h-4 text-cyan-400 shrink-0" />
-          <span>
-            Viewing <strong>{selectedSpec.symbol}</strong> on <strong>{selectedTf.name} ({selectedTf.label})</strong>. Signals are anchored on closed candlesticks + higher-timeframe structure (never single-tick flips). Optimal profit timeframes: <strong>15m</strong> (Intraday) &amp; <strong>1h</strong> (High-Profit Swings).
-          </span>
+      {/* Locked Prediction Signal History Table */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-cyan-400" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+              Timeframe Signal History (Locked Predictions)
+            </h3>
+          </div>
+          <span className="text-[11px] text-slate-400 font-mono">{signalHistory.length} Saved</span>
         </div>
-        <div className="text-[11px] text-slate-500 shrink-0">Source: {priceSource}</div>
+
+        {signalHistory.length === 0 ? (
+          <p className="text-xs text-slate-500">No historical predictions logged yet in this session.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                  <th className="py-2 pr-3">Instrument</th>
+                  <th className="py-2 pr-3">TF</th>
+                  <th className="py-2 pr-3">Signal</th>
+                  <th className="py-2 pr-3">Trend</th>
+                  <th className="py-2 pr-3">Entry</th>
+                  <th className="py-2 pr-3">Target</th>
+                  <th className="py-2 pr-3">Stop Loss</th>
+                  <th className="py-2 pr-3">Window (UTC)</th>
+                  <th className="py-2">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {signalHistory.slice(0, 10).map((item) => {
+                  const expired = Date.now() >= Date.parse(item.expiryTime);
+                  return (
+                    <tr key={item.lockKey} className="hover:bg-slate-950/50">
+                      <td className="py-2 pr-3 font-mono font-bold text-white">{item.instrument}</td>
+                      <td className="py-2 pr-3 font-mono text-cyan-300">{item.timeframe}</td>
+                      <td className="py-2 pr-3">
+                        <span
+                          className={`px-2 py-0.5 rounded font-black text-[10px] ${
+                            item.recommendation === 'BUY'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : item.recommendation === 'SELL'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {item.recommendation}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-3 text-slate-300">{item.marketTrend}</td>
+                      <td className="py-2 pr-3 font-mono text-slate-200">{item.entryPrice}</td>
+                      <td className="py-2 pr-3 font-mono text-emerald-400">{item.targetPrice}</td>
+                      <td className="py-2 pr-3 font-mono text-rose-400">{item.stopLoss}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-400">
+                        {item.startTime.substring(11, 16)} → {item.expiryTime.substring(11, 16)}
+                      </td>
+                      <td className="py-2">
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            expired ? 'bg-slate-800 text-slate-400' : 'bg-emerald-950 text-emerald-300 border border-emerald-700/40'
+                          }`}
+                        >
+                          {expired ? 'EXPIRED' : 'ACTIVE'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Footer Info */}
+      <div className="p-3 bg-slate-900/60 border border-slate-800/80 rounded-xl flex items-center gap-2 text-xs text-slate-400">
+        <Info className="w-4 h-4 text-cyan-400 shrink-0" />
+        <span>
+          Signals lock strictly to the selected timeframe&apos;s candle close ({selectedTf.label}) and are only refreshed when the prediction window expires. Live price divergence issues a separate warning without changing your active locked prediction.
+        </span>
       </div>
     </div>
   );

@@ -7,7 +7,8 @@ import {
 } from './markets';
 import {
   OhlcBar,
-  computeSignalFromBars,
+  getCandleWindow,
+  buildLockedPredictionFromBars,
   extractBarsFromYahooChart,
 } from './technical-engine';
 
@@ -224,8 +225,9 @@ export async function fetchQuoteForSpec(
   const changePercent =
     previousClose !== null && previousClose !== 0 ? ((price - previousClose) / previousClose) * 100 : null;
 
-  // Compute quantitative closed-candle BUY or SELL signal (never HOLD, never last-tick flipping)
-  const quantSignal = computeSignalFromBars(spec, '1h', bars, price);
+  // Compute honest 1h closed-candle locked prediction (BUY / SELL / HOLD)
+  const window1h = getCandleWindow(spec.symbol, '1h');
+  const quantSignal = buildLockedPredictionFromBars(spec, window1h, bars, price, source);
 
   return {
     symbol: spec.symbol,
@@ -246,9 +248,9 @@ export async function fetchQuoteForSpec(
     sessionNote: spec.sessionNote,
     timestamp: nowIso,
     signal: quantSignal.recommendation,
-    signalConfidence: quantSignal.confidence,
-    tp1ProfitPercent: quantSignal.tp1ProfitPercent,
-    bestTimeframe: quantSignal.confidence >= 80 ? '1h' : '15m',
+    signalConfidence: quantSignal.confidenceScore,
+    tp1ProfitPercent: quantSignal.rewardPercent ?? undefined,
+    bestTimeframe: quantSignal.timeframe === '1h' ? '1h' : '15m',
   };
 }
 

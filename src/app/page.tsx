@@ -34,7 +34,7 @@ export default function Home() {
   const [isLoadingMarkets, setIsLoadingMarkets] = useState<boolean>(true);
   const [lastMarketsSync, setLastMarketsSync] = useState<string | null>(null);
   const [terminalSymbol, setTerminalSymbol] = useState<string>('BTC/USD');
-  const [terminalTimeframe, setTerminalTimeframe] = useState<string>('15m');
+  const [terminalTimeframe, setTerminalTimeframe] = useState<string>('1h');
 
   const fetchAllMarkets = useCallback(async () => {
     setIsLoadingMarkets(true);

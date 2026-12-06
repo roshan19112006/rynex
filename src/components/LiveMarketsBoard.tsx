@@ -59,9 +59,9 @@ const CATEGORY_HEADERS: Array<{
 ];
 
 function resolveMarketSignal(q: LiveMarketQuote): {
-  signal: 'BUY' | 'SELL';
+  signal: 'BUY' | 'SELL' | 'HOLD';
   confidence: number;
-  tp1Profit: number;
+  tp1Profit: number | null;
   bestTf: '15m' | '1h';
   rangePosition: number | null;
 } {
@@ -73,11 +73,10 @@ function resolveMarketSignal(q: LiveMarketQuote): {
     );
   }
 
-  // Strictly BUY or SELL anchored by closed 1h quantitative calculation from /api/live-price?all=true
-  const signal: 'BUY' | 'SELL' = q.signal || ((q.changePercent ?? 0) >= 0 ? 'BUY' : 'SELL');
-  const confidence = q.signalConfidence ?? 74;
-  const tp1Profit = q.tp1ProfitPercent ?? (q.category === 'Cryptocurrency' ? 2.4 : q.category === 'Metals' ? 1.2 : 0.75);
-  const bestTf: '15m' | '1h' = q.bestTimeframe || '15m';
+  const signal: 'BUY' | 'SELL' | 'HOLD' = q.signal || 'HOLD';
+  const confidence = q.signalConfidence ?? 55;
+  const tp1Profit = signal === 'HOLD' ? null : (q.tp1ProfitPercent ?? null);
+  const bestTf: '15m' | '1h' = q.bestTimeframe || '1h';
 
   return { signal, confidence, tp1Profit, bestTf, rangePosition };
 }
@@ -112,8 +111,10 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
     const sorted = [...withPct].sort((a, b) => (b.changePercent ?? 0) - (a.changePercent ?? 0));
     const topGainer = sorted[0] || null;
     const topLoser = sorted[sorted.length - 1] || null;
-    const buySignals = quotes.filter((q) => (q.signal || ((q.changePercent ?? 0) >= 0 ? 'BUY' : 'SELL')) === 'BUY').length;
-    return { topGainer, topLoser, buySignals };
+    const buySignals = quotes.filter((q) => q.signal === 'BUY').length;
+    const sellSignals = quotes.filter((q) => q.signal === 'SELL').length;
+    const holdSignals = quotes.length - buySignals - sellSignals;
+    return { topGainer, topLoser, buySignals, sellSignals, holdSignals };
   }, [quotes]);
 
   const countsByCategory = useMemo(() => {
@@ -155,7 +156,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
               All Live Markets Overview
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Committed <strong>BUY</strong> or <strong>SELL</strong> structural calls computed on closed 1h EMA/MACD/RSI candles (no tick flip-flopping). Optimal profit timeframes: <strong>15m</strong> &amp; <strong>1h</strong>.
+              Candle-locked <strong>BUY</strong>, <strong>SELL</strong>, or <strong>HOLD</strong> evaluations computed on completed 1h candles (no tick flip-flopping; returns HOLD when indicators conflict).
             </p>
           </div>
 
@@ -199,13 +200,13 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
 
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-              Directional Commitment
+              Locked 1h Signals Summary
             </span>
             <div className="flex items-baseline justify-between mt-1">
-              <span className="text-lg font-extrabold text-white font-mono">
-                {stats.buySignals} BUY / {quotes.length - stats.buySignals} SELL
+              <span className="text-sm font-extrabold text-white font-mono">
+                {stats.buySignals} BUY / {stats.sellSignals} SELL / {stats.holdSignals} HOLD
               </span>
-              <span className="text-[11px] text-cyan-400">Zero HOLD Noise</span>
+              <span className="text-[10px] text-cyan-400">Conflict Gate</span>
             </div>
           </div>
 
@@ -382,17 +383,21 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
 
                         <div className="text-right space-y-0.5">
                           <span className="text-[10px] text-slate-400 block">
-                            Committed ({bestTf} ★ {confidence}%)
+                            1h Setup ({confidence}%)
                           </span>
                           <div className="flex items-center justify-end gap-1.5">
-                            <span className="text-[10px] font-mono text-emerald-400">
-                              TP +{tp1Profit}%
-                            </span>
+                            {tp1Profit !== null && (
+                              <span className="text-[10px] font-mono text-emerald-400">
+                                TP +{tp1Profit}%
+                              </span>
+                            )}
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-black tracking-wide ${
                                 signal === 'BUY'
                                   ? 'bg-emerald-500 text-slate-950'
-                                  : 'bg-rose-500 text-white'
+                                  : signal === 'SELL'
+                                  ? 'bg-rose-500 text-white'
+                                  : 'bg-slate-600 text-slate-100'
                               }`}
                             >
                               <Zap className="w-3 h-3" />

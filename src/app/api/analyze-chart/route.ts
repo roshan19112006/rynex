@@ -3,7 +3,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { ChartAnalysisResult, MarketSelectionState, LiveMarketValidation } from '@/types/analysis';
 import { fetchSingleLiveQuote } from '@/lib/live-feed';
 import { MARKET_INSTRUMENTS, findInstrumentSpec } from '@/lib/markets';
-import { analyzeMultiTimeframeSignal } from '@/lib/technical-engine';
+import { getOrCreateLockedSignal } from '@/lib/signal-lock-store';
 
 export const maxDuration = 60;
 
@@ -403,29 +403,34 @@ async function generateDeepVisionAnalysis(
     sessionNote: 'Live Feed',
   };
 
-  const mtfAnalysis = await analyzeMultiTimeframeSignal(spec, shortTf, liveValidation.livePrice);
-  const sig = mtfAnalysis.activeSignal;
+  const { signal: sig } = await getOrCreateLockedSignal(
+    spec,
+    shortTf,
+    liveValidation.livePrice,
+    liveValidation.apiSource
+  );
 
-  const basePrice = sig.livePrice || liveValidation.livePrice || spec.fallbackPrice;
+  const basePrice = sig.entryNumeric || liveValidation.livePrice || spec.fallbackPrice;
   const decimals = spec.decimals;
   const fmt = (val: number) => val.toFixed(decimals);
 
-  // Strictly committed BUY or SELL derived from multi-candle trend structure (never flip-flopping on single tick)
   const rec: 'BUY' | 'SELL' | 'HOLD' = sig.recommendation;
-  const direction: 'Bullish' | 'Bearish' | 'Neutral' = sig.direction;
-  const trend: 'Strong' | 'Moderate' | 'Weak' = sig.trendStrength;
+  const direction: 'Bullish' | 'Bearish' | 'Neutral' =
+    sig.marketTrend === 'Bullish' ? 'Bullish' : sig.marketTrend === 'Bearish' ? 'Bearish' : 'Neutral';
+  const trend: 'Strong' | 'Moderate' | 'Weak' =
+    rec === 'HOLD' ? 'Weak' : sig.confidenceScore >= 78 ? 'Strong' : 'Moderate';
 
   const delta = Math.max(sig.indicators.atr14 * 1.4, basePrice * 0.0025);
 
-  const entryZone = sig.entryZone;
+  const entryZone = sig.entryPrice;
   const stopLoss =
-    rec === 'BUY'
-      ? `${sig.stopLoss} (-${sig.riskPercent}% Swing Low Invalidation)`
-      : `${sig.stopLoss} (+${sig.riskPercent}% Swing High Invalidation)`;
-  const tp1 = `${sig.takeProfit1} (+${sig.tp1ProfitPercent}% Target 1)`;
-  const tp2 = `${sig.takeProfit2} (+${sig.tp2ProfitPercent}% Extended Target 2)`;
-  const rrRatio = sig.riskReward;
-  const confidenceScore = sig.confidence;
+    rec === 'HOLD'
+      ? sig.stopLoss
+      : `${sig.stopLoss} (${rec === 'BUY' ? '-' : '+'}${sig.riskPercent}% Swing Invalidation)`;
+  const tp1 = sig.tp1Numeric ? `${sig.targetPrice} (+${sig.rewardPercent}% Target 1)` : sig.targetPrice;
+  const tp2 = sig.tp2Numeric ? `${sig.targetPrice2} (Extended Target 2)` : sig.targetPrice2;
+  const rrRatio = sig.riskToReward;
+  const confidenceScore = sig.confidenceScore;
 
   const confidenceLabel =
     confidenceScore >= 75
@@ -435,10 +440,10 @@ async function generateDeepVisionAnalysis(
       : 'Low / Conflicted';
 
   // Allocate individual pillar points so they mathematically sum cleanly to confidenceScore
-  const trendScore = Math.min(20, Math.max(12, Math.round(confidenceScore * 0.22)));
-  const keyLevelScore = Math.min(25, Math.max(15, Math.round(confidenceScore * 0.27)));
-  const candlestickScore = Math.min(25, Math.max(15, Math.round(confidenceScore * 0.26)));
-  const momentumScore = Math.min(15, Math.max(8, Math.round(confidenceScore * 0.13)));
+  const trendScore = Math.min(20, Math.max(6, Math.round(confidenceScore * 0.22)));
+  const keyLevelScore = Math.min(25, Math.max(8, Math.round(confidenceScore * 0.27)));
+  const candlestickScore = Math.min(25, Math.max(8, Math.round(confidenceScore * 0.26)));
+  const momentumScore = Math.min(15, Math.max(5, Math.round(confidenceScore * 0.13)));
   const volumeScore = confidenceScore - (trendScore + keyLevelScore + candlestickScore + momentumScore);
 
   return {
@@ -497,90 +502,83 @@ async function generateDeepVisionAnalysis(
       lowerHighs: rec === 'SELL',
       lowerLows: rec === 'SELL',
       breakOfStructure: {
-        detected: true,
-        type: rec === 'BUY' ? 'bullish' : 'bearish',
+        detected: rec !== 'HOLD',
+        type: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : undefined,
         level: `${fmt(basePrice + (rec === 'BUY' ? delta * 0.4 : -delta * 0.4))}`,
       },
       changeOfCharacter: {
-        detected: sig.indicators.higherTimeframeBias === rec,
+        detected: rec !== 'HOLD',
         level: `${fmt(basePrice)}`,
       },
-      summary: rec === 'BUY'
-        ? 'Clean sequence of Higher Highs and Higher Lows confirmed by a Bullish Break of Structure (BOS).'
-        : 'Clear distribution structure printing Lower Highs and Lower Lows with momentum continuation downwards.',
+      summary: sig.indicators.priceAction,
     },
     supportResistance: {
-      supportZones: [
-        `${fmt(basePrice - delta * 0.8)} - ${fmt(basePrice - delta * 0.5)} (Primary Demand)`,
-        `${fmt(basePrice - delta * 1.6)} (Macro Base)`,
-      ],
-      resistanceZones: [
-        `${fmt(basePrice + delta * 0.6)} - ${fmt(basePrice + delta * 0.9)} (Overhead Supply)`,
-        `${fmt(basePrice + delta * 1.8)} (Structural Resistance Pivot)`,
-      ],
+      supportZones: sig.indicators.supportZones,
+      resistanceZones: sig.indicators.resistanceZones,
       breakoutAreas: [`${fmt(basePrice + delta * 0.5)} Breakout Threshold`],
       rejectionZones: [`${fmt(basePrice + (rec === 'SELL' ? delta * 0.7 : -delta * 0.7))} Liquidity Pocket`],
-      keyLevelsSummary: 'Horizontal zones visible from multi-touch rejection clusters and order block accumulation.',
+      keyLevelsSummary: 'Horizontal levels derived from completed candle swing lows and swing highs.',
     },
     technicalIndicators: {
       rsi: {
         name: 'RSI (14)',
         visible: true,
-        reading: `${sig.indicators.rsi14} (${rec === 'BUY' ? 'Bullish Momentum' : 'Bearish Pressure'})`,
-        signal: rec === 'BUY' ? 'bullish' : 'bearish',
-        notes: rec === 'BUY' ? 'Sustained above midline trend zone without reversal breakdown' : 'Holding below equilibrium line with seller momentum',
+        reading: `${sig.indicators.rsi14} (${sig.indicators.rsiState})`,
+        signal: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : 'neutral',
+        notes: sig.reasoning.indicatorAlignment,
       },
       volume: {
         name: 'Volume Profile',
-        visible: true,
-        reading: 'Expanding on breakout swings',
-        signal: rec === 'BUY' ? 'bullish' : 'bearish',
-        notes: 'Volume & ATR volatility support directional continuation',
+        visible: sig.indicators.volume.available,
+        reading: sig.indicators.volume.summary,
+        signal: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : 'neutral',
+        notes: sig.indicators.volume.available ? 'Volume compared against 20-bar moving average' : 'Volume not reported by feed',
       },
       ema9: {
-        name: 'EMA 9 / 20 / 50 Alignment',
+        name: 'EMA 9 / 21 / 50',
         visible: true,
-        reading: `EMA 20: ${fmt(sig.indicators.ema20)} vs EMA 50: ${fmt(sig.indicators.ema50)}`,
-        signal: rec === 'BUY' ? 'bullish' : 'bearish',
-        notes: `Closed-candle EMA stack confirms committed ${rec} bias`,
+        reading: `EMA 9: ${fmt(sig.indicators.ema9)} • EMA 21: ${fmt(sig.indicators.ema21)} • EMA 50: ${fmt(sig.indicators.ema50)}`,
+        signal: sig.marketTrend === 'Bullish' ? 'bullish' : sig.marketTrend === 'Bearish' ? 'bearish' : 'neutral',
+        notes: sig.reasoning.trendAnalysis,
       },
       ema50: {
         name: 'EMA 50',
-        visible: false,
-        notes: 'Indicator not visibly plotted on the uploaded chart view.',
+        visible: true,
+        reading: `${fmt(sig.indicators.ema50)}`,
+        signal: basePrice > sig.indicators.ema50 ? 'bullish' : 'bearish',
+        notes: 'Computed from completed candles',
       },
       ema200: {
         name: 'EMA 200',
-        visible: false,
-        notes: 'Indicator not visibly plotted on the uploaded chart view.',
+        visible: sig.indicators.ema200 !== null,
+        reading: sig.indicators.ema200 !== null ? `${fmt(sig.indicators.ema200)}` : undefined,
+        notes: sig.indicators.ema200 !== null ? 'Computed from 200+ completed candles' : 'Unavailable (< 200 completed bars)',
       },
       macd: {
-        name: 'MACD',
-        visible: false,
-        notes: 'MACD oscillator sub-window not detected in screenshot layout.',
+        name: 'MACD (12, 26, 9)',
+        visible: true,
+        reading: `Hist ${sig.indicators.macdHistogram} (${sig.indicators.macdBias})`,
+        signal: sig.indicators.macdBias === 'Bullish' ? 'bullish' : sig.indicators.macdBias === 'Bearish' ? 'bearish' : 'neutral',
+        notes: 'Computed from completed candles',
       },
       bollingerBands: {
         name: 'Bollinger Bands',
         visible: false,
-        notes: 'Standard deviation envelopes not enabled on this chart view.',
+        notes: 'Not enabled in fallback telemetry',
       },
-      conflictDetected: false,
-      indicatorsSummary: `All visible trend & momentum layers align consistently with ${rec} (${sig.candlesAnalyzed} closed bars evaluated; higher-timeframe anchor: ${sig.indicators.higherTimeframeBias}).`,
+      conflictDetected: rec === 'HOLD',
+      indicatorsSummary: sig.reasoning.conflictCheck,
     },
     decisionExplanation: {
-      whyRecommendation: `${sig.biasSummary} Committed strictly to ${rec} without tick-by-tick flip-flopping.`,
-      candlestickJustification: rec === 'BUY'
-        ? 'Closed multi-candle price action respects higher demand lows with sustained bullish body closes.'
-        : 'Closed multi-candle structure confirms persistent overhead supply rejection and lower swing highs.',
-      marketStructureJustification: rec === 'BUY'
-        ? `Market maintains bullish structure anchored by higher-timeframe (${sig.indicators.higherTimeframeBias}) demand alignment.`
-        : `Market structure holds bearish distribution anchored by higher-timeframe (${sig.indicators.higherTimeframeBias}) supply pressure.`,
-      supportResistanceJustification: `Stop Loss (${sig.stopLoss}) is buffered outside ATR swing bounds while Target 1 (${sig.takeProfit1}) and Target 2 (${sig.takeProfit2}) capture ${sig.riskReward} Risk/Reward.`,
-      trendAlignmentJustification: `${marketDetails.timeframe} aligns with ${mtfAnalysis.recommendedTimeframe} optimal structure. ${mtfAnalysis.advisorSummary}`,
-      invalidationConditions: rec === 'BUY'
-        ? `A decisive closed candle below ${sig.stopLoss} invalidates the BUY setup.`
-        : `A decisive closed candle above ${sig.stopLoss} invalidates the SELL setup.`,
-      confirmationNeeded: `Best calculated on 15m (Precision) or 1h (Max Profit). Look for retest entries inside ${sig.entryZone}.`,
+      whyRecommendation: sig.reasoning.summary,
+      candlestickJustification: sig.reasoning.candlestickAndSR,
+      marketStructureJustification: sig.reasoning.trendAnalysis,
+      supportResistanceJustification: `Support: ${sig.indicators.supportZones.join(', ')} | Resistance: ${sig.indicators.resistanceZones.join(', ')}.`,
+      trendAlignmentJustification: `${sig.reasoning.indicatorAlignment} Note: ${sig.confidenceNote}`,
+      invalidationConditions: rec === 'HOLD'
+        ? 'No active trade — wait until completed candle resolves indicator conflict.'
+        : `A decisive closed candle beyond ${sig.stopLoss} invalidates this setup.`,
+      confirmationNeeded: sig.riskWarning,
     },
     liveValidation,
     confluenceBreakdown: {
@@ -593,42 +591,34 @@ async function generateDeepVisionAnalysis(
       setupGrade: confidenceScore >= 80 ? 'A+ Institutional Setup' : confidenceScore >= 65 ? 'B-Grade Confluence' : 'Consolidation / Low Confluence',
       checklist: [
         {
-          factor: 'Macro Market Structure & Moving Average Bias (Max 20)',
-          passed: true,
+          factor: 'Macro Market Structure & EMA 9/21/50/200 Bias (Max 20)',
+          passed: rec !== 'HOLD',
           points: trendScore,
-          description: rec === 'BUY' 
-            ? 'Bullish higher highs & higher lows confirmed above dynamic EMA ribbon' 
-            : 'Bearish distribution sequence confirmed below dynamic EMA supply',
+          description: sig.reasoning.trendAnalysis,
         },
         {
-          factor: 'Key Liquidity Zone / Order Block Validation (Max 25)',
-          passed: true,
+          factor: 'Support & Resistance Swing Validation (Max 25)',
+          passed: rec !== 'HOLD',
           points: keyLevelScore,
-          description: rec === 'BUY'
-            ? 'Clean test and absorption at unmitigated demand zone'
-            : 'Rejection at structural supply / order block ceiling',
+          description: `Support: ${sig.indicators.supportZones.join(', ')} | Resistance: ${sig.indicators.resistanceZones.join(', ')}`,
         },
         {
-          factor: 'Candlestick Wick Rejection & Absorption (Max 25)',
-          passed: true,
+          factor: 'Completed Candlestick Pattern Analysis (Max 25)',
+          passed: rec !== 'HOLD',
           points: candlestickScore,
-          description: rec === 'BUY'
-            ? 'Bullish engulfing candle with aggressive buyer volume close'
-            : 'Upper rejection wick > 55% with shooting star confirmation',
+          description: `Pattern: ${sig.indicators.candlestickPattern}`,
         },
         {
-          factor: 'Momentum & Divergence Alignment (Max 15)',
-          passed: true,
+          factor: 'RSI & MACD Momentum Alignment (Max 15)',
+          passed: rec !== 'HOLD',
           points: momentumScore,
-          description: rec === 'BUY'
-            ? 'RSI holding bullish trajectory above 50 midline without overbought exhaustion'
-            : 'RSI rolling over downwards with hidden bearish momentum',
+          description: sig.reasoning.indicatorAlignment,
         },
         {
-          factor: 'Volume Spread Confirmation & Asymmetric RR (Max 15)',
-          passed: true,
+          factor: 'ATR Volatility & Risk-to-Reward Discipline (Max 15)',
+          passed: rec !== 'HOLD',
           points: volumeScore,
-          description: `Volume expanding on impulse leg with favorable ${rrRatio} Risk/Reward`,
+          description: sig.reasoning.conflictCheck,
         },
       ],
     },

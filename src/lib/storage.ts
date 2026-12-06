@@ -1,7 +1,10 @@
 import { ChartAnalysisResult } from '@/types/analysis';
+import { LockedSignalPrediction } from './technical-engine';
 import { supabase, isSupabaseConfigured } from './supabase';
 
 const LOCAL_STORAGE_KEY = 'rynex_trader_analysis_history';
+const LOCKED_SIGNALS_KEY = 'rynex_locked_signals_v1';
+const SIGNAL_HISTORY_KEY = 'rynex_signal_history_v1';
 
 export async function saveAnalysisResult(result: ChartAnalysisResult): Promise<void> {
   // Always save to localStorage for instant UI feedback (sanitizing image to prevent QuotaExceeded / browser lag)
@@ -129,4 +132,53 @@ export async function loadAnalysisHistory(): Promise<ChartAnalysisResult[]> {
   }
 
   return [];
+}
+
+export function getClientActiveLockedSignal(
+  instrument: string,
+  timeframe: string
+): LockedSignalPrediction | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCKED_SIGNALS_KEY);
+    if (!raw) return null;
+    const map: Record<string, LockedSignalPrediction> = JSON.parse(raw);
+    const key = `${instrument.toUpperCase()}::${timeframe}`;
+    const record = map[key];
+    if (!record) return null;
+    if (Date.now() < Date.parse(record.expiryTime)) {
+      return record;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return null;
+}
+
+export function saveClientLockedSignal(signal: LockedSignalPrediction): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const rawMap = localStorage.getItem(LOCKED_SIGNALS_KEY);
+    const map: Record<string, LockedSignalPrediction> = rawMap ? JSON.parse(rawMap) : {};
+    const key = `${signal.instrument.toUpperCase()}::${signal.timeframe}`;
+    map[key] = signal;
+    localStorage.setItem(LOCKED_SIGNALS_KEY, JSON.stringify(map));
+
+    const rawHist = localStorage.getItem(SIGNAL_HISTORY_KEY);
+    const hist: LockedSignalPrediction[] = rawHist ? JSON.parse(rawHist) : [];
+    const merged = [signal, ...hist.filter((h) => h.lockKey !== signal.lockKey)].slice(0, 50);
+    localStorage.setItem(SIGNAL_HISTORY_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota failure
+  }
+}
+
+export function loadClientSignalHistory(): LockedSignalPrediction[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const rawHist = localStorage.getItem(SIGNAL_HISTORY_KEY);
+    return rawHist ? (JSON.parse(rawHist) as LockedSignalPrediction[]) : [];
+  } catch {
+    return [];
+  }
 }

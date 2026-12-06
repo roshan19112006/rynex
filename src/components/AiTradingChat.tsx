@@ -46,7 +46,7 @@ const QUICK_PROMPTS = [
   'Which timeframe gives best profit?',
 ];
 
-const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '1h'] as const;
+const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1D'] as const;
 
 function renderFormattedLine(line: string, idx: number) {
   if (!line.trim()) return <div key={idx} className="h-1.5" />;
