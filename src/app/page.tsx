@@ -130,6 +130,7 @@ export default function Home() {
     setTerminalSymbol(symbol);
     if (timeframe) setTerminalTimeframe(timeframe);
     setActiveTab('terminal');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleAnalyzeInstrument = useCallback((symbol: string) => {
@@ -137,6 +138,7 @@ export default function Home() {
     setPrefilledTimeframe('15 minutes');
     setCurrentAnalysis(null);
     setActiveTab('analyzer');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   return (

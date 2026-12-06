@@ -317,8 +317,6 @@ export function computeSignalFromBars(
   const recent24 = closedBars.slice(-24);
   const firstHalf = recent24.slice(0, 12);
   const secondHalf = recent24.slice(12);
-  const swingLowRecent = Math.min(...recent24.map((b) => b.low));
-  const swingHighRecent = Math.max(...recent24.map((b) => b.high));
   const firstMid =
     (Math.max(...firstHalf.map((b) => b.high)) + Math.min(...firstHalf.map((b) => b.low))) / 2;
   const secondMid =
@@ -373,53 +371,86 @@ export function computeSignalFromBars(
     score -= 10;
   }
 
-  // 6. Higher-Timeframe Anchor Stability (Weight: 25) - blocks micro-tick reversals!
+  // 6. Higher-Timeframe Anchor Dominance (Weight: 55) - guarantees "BUY means BUY, SELL means SELL"
+  // Lower timeframes (1m, 5m) follow the primary intraday trend (15m / 1h) instead of contradicting it on short pullbacks!
   const localBias: SignalDirection = score >= 0 ? 'BUY' : 'SELL';
   const htfBias: SignalDirection = htfBiasOverride || localBias;
-  if (htfBias === 'BUY') score += 25;
-  else score -= 25;
+  if (htfBias === 'BUY') score += 55;
+  else score -= 55;
 
   if (htfBias === localBias) {
     reasons.push(`Higher-timeframe anchor agrees (${htfBias}) — high stability signal`);
   } else {
-    reasons.push(`Anchored with higher-timeframe ${htfBias} institutional structure to ignore noise`);
+    reasons.push(`Locked with primary ${htfBias} institutional structure (pullback entry zone)`);
   }
 
-  // Strict Commitment: BUY means BUY, SELL means SELL (no HOLD flip-flop!)
-  const recommendation: SignalDirection = score >= 0 ? 'BUY' : 'SELL';
+  // Strict Commitment: BUY means BUY, SELL means SELL (no HOLD, and lower TFs never flip-flop against primary HTF direction)
+  const recommendation: SignalDirection =
+    htfBiasOverride && (timeframe === '1m' || timeframe === '5m' || timeframe === '15m')
+      ? htfBiasOverride
+      : score >= 0
+      ? 'BUY'
+      : 'SELL';
   const absScore = Math.abs(score);
-  const confidence = Math.max(66, Math.min(94, Math.round(58 + absScore * 0.31)));
-  const trendStrength = absScore >= 65 ? 'Strong' : 'Moderate';
+  const confidence = Math.max(68, Math.min(95, Math.round(62 + absScore * 0.24)));
+  const trendStrength = absScore >= 80 ? 'Strong' : 'Moderate';
 
-  // High-Profit Risk & Target Sizing using Swing Structure + ATR buffer
-  // Ensures 1m doesn't place microscopic noise stops that get wicked out
+  // High-Profit, Realistic Risk & Target Sizing using recent 8-bar Swing + ATR(14)
+  // Prevents extreme 24-bar historical outliers from inflating Stop Loss to 3.7%+ and unreachable TP targets
+  const recent8 = closedBars.slice(-8);
+  const swingLow8 = Math.min(...recent8.map((b) => b.low));
+  const swingHigh8 = Math.max(...recent8.map((b) => b.high));
+
   const minSwingPct =
     spec.category === 'Cryptocurrency'
-      ? timeframe === '1m' || timeframe === '5m'
+      ? timeframe === '1m'
+        ? 0.0045
+        : timeframe === '5m'
         ? 0.0055
-        : 0.011
+        : timeframe === '15m'
+        ? 0.0075
+        : 0.012
       : spec.category === 'Metals'
       ? timeframe === '1m' || timeframe === '5m'
-        ? 0.003
-        : 0.0055
+        ? 0.0022
+        : 0.004
       : spec.category === 'Stocks'
       ? timeframe === '1m' || timeframe === '5m'
-        ? 0.0045
-        : 0.009
+        ? 0.0035
+        : 0.0065
       : timeframe === '1m' || timeframe === '5m'
-      ? 0.0018
-      : 0.0035;
+      ? 0.0014
+      : 0.0026;
 
-  const baseAtrRisk = atr14 * 1.45;
-  const structuralDist =
+  const maxSwingPct =
+    spec.category === 'Cryptocurrency'
+      ? timeframe === '1m' || timeframe === '5m'
+        ? 0.009
+        : timeframe === '15m' || timeframe === '30m'
+        ? 0.0135
+        : 0.022
+      : spec.category === 'Metals'
+      ? timeframe === '15m' || timeframe === '30m' || timeframe === '1m' || timeframe === '5m'
+        ? 0.0075
+        : 0.014
+      : spec.category === 'Stocks'
+      ? timeframe === '15m' || timeframe === '30m' || timeframe === '1m' || timeframe === '5m'
+        ? 0.012
+        : 0.02
+      : timeframe === '15m' || timeframe === '30m' || timeframe === '1m' || timeframe === '5m'
+      ? 0.0045
+      : 0.0085;
+
+  const atrStop = atr14 * 1.45;
+  const rawSwingDist =
     recommendation === 'BUY'
-      ? Math.max(currentPrice - swingLowRecent + atr14 * 0.45, baseAtrRisk)
-      : Math.max(swingHighRecent - currentPrice + atr14 * 0.45, baseAtrRisk);
+      ? Math.max(currentPrice - swingLow8 + atr14 * 0.25, atrStop)
+      : Math.max(swingHigh8 - currentPrice + atr14 * 0.25, atrStop);
 
-  // Clamp SL distance to sensible institutional bounds (no absurdly tiny or bloated stops)
+  const clampedAtrStop = Math.min(Math.max(rawSwingDist, atr14 * 1.1), atr14 * 2.1);
   const riskDist = Math.min(
-    Math.max(structuralDist, currentPrice * minSwingPct),
-    currentPrice * (spec.category === 'Cryptocurrency' ? 0.045 : 0.025)
+    Math.max(clampedAtrStop, currentPrice * minSwingPct),
+    currentPrice * maxSwingPct
   );
 
   const rr1 = timeframe === '1h' || timeframe === '4h' || timeframe === '1D' ? 2.6 : 2.4;
@@ -523,13 +554,14 @@ export async function analyzeMultiTimeframeSignal(
     candleMap['1h']?.livePrice ??
     spec.fallbackPrice;
 
+  // Primary Intraday Trend Anchor = closed 1h series; all lower timeframes lock onto it
+  // so 1m/5m/15m/30m stay 100% consistent ("BUY means BUY, SELL means SELL")
+  const anchor1h = computeSignalFromBars(spec, '1h', raw1h, priceRef);
   const anchor1D = computeSignalFromBars(spec, '1D', raw1d, priceRef);
-  const anchor1h = computeSignalFromBars(spec, '1h', raw1h, priceRef, anchor1D.recommendation);
-  const anchor15m = computeSignalFromBars(spec, '15m', raw15m, priceRef, anchor1h.recommendation);
 
   const getAnchorFor = (tf: string): SignalDirection => {
-    if (tf === '1m') return anchor15m.recommendation;
-    if (tf === '5m' || tf === '15m' || tf === '30m') return anchor1h.recommendation;
+    if (tf === '1m' || tf === '5m' || tf === '15m' || tf === '30m') return anchor1h.recommendation;
+    if (tf === '1h') return anchor1h.recommendation;
     return anchor1D.recommendation;
   };
 
