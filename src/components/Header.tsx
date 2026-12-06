@@ -8,6 +8,7 @@ import {
   Settings,
   Radio,
   Globe,
+  MessageSquare,
 } from 'lucide-react';
 import { RynexLogo } from './RynexLogo';
 import { LiveMarketQuote, formatMarketPrice } from '@/lib/markets';
@@ -18,6 +19,8 @@ interface HeaderProps {
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
   openSettings: () => void;
+  openChat?: () => void;
+  chatOpen?: boolean;
   savedCount: number;
   liveQuotes: LiveMarketQuote[];
   onSelectTicker?: (symbol: string) => void;
@@ -41,6 +44,8 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
   activeTab,
   setActiveTab,
   openSettings,
+  openChat,
+  chatOpen,
   savedCount,
   liveQuotes,
   onSelectTicker,
@@ -179,7 +184,21 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
         </nav>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {openChat && (
+            <button
+              onClick={openChat}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition ${
+                chatOpen
+                  ? 'bg-cyan-500/20 border-cyan-500/60 text-cyan-300'
+                  : 'bg-blue-600/20 border-blue-500/40 text-blue-300 hover:bg-blue-600/30'
+              }`}
+              title="Toggle Rynex AI Trading Chat Box"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span className="hidden md:inline">AI Chat</span>
+            </button>
+          )}
           <button
             onClick={openSettings}
             className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-800 hover:border-slate-700 text-slate-300 hover:text-white text-xs font-medium transition"

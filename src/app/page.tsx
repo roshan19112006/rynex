@@ -8,6 +8,7 @@ import { AnalysisHistoryDrawer } from '@/components/AnalysisHistoryDrawer';
 import { LiveTerminal } from '@/components/LiveTerminal';
 import { LiveMarketsBoard } from '@/components/LiveMarketsBoard';
 import { SettingsModal } from '@/components/SettingsModal';
+import { AiTradingChat } from '@/components/AiTradingChat';
 import { ChartAnalysisResult, MarketSelectionState } from '@/types/analysis';
 import { saveAnalysisResult, loadAnalysisHistory } from '@/lib/storage';
 import { LiveMarketQuote } from '@/lib/markets';
@@ -20,6 +21,7 @@ export default function Home() {
   const [history, setHistory] = useState<ChartAnalysisResult[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [userApiKey, setUserApiKey] = useState('');
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [prefilledInstrument, setPrefilledInstrument] = useState<string>('EUR/USD');
@@ -148,6 +150,8 @@ export default function Home() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         openSettings={() => setSettingsOpen(true)}
+        openChat={() => setChatOpen((prev) => !prev)}
+        chatOpen={chatOpen}
         savedCount={history.length}
         liveQuotes={liveQuotes}
         onSelectTicker={handleOpenTerminalSymbol}
@@ -249,6 +253,18 @@ export default function Home() {
         onClose={() => setSettingsOpen(false)}
         userApiKey={userApiKey}
         setUserApiKey={setUserApiKey}
+      />
+
+      {/* Persistent Floating Rynex AI Trading Chat Box */}
+      <AiTradingChat
+        isOpen={chatOpen}
+        setIsOpen={setChatOpen}
+        activeSymbol={terminalSymbol}
+        activeTimeframe={terminalTimeframe}
+        activeTab={activeTab}
+        currentAnalysis={currentAnalysis}
+        userApiKey={userApiKey}
+        onOpenChart={handleOpenTerminalSymbol}
       />
     </div>
   );
