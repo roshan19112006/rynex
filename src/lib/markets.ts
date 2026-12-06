@@ -33,6 +33,10 @@ export interface LiveMarketQuote {
   marketState: '24/7' | 'OPEN' | 'CLOSED';
   sessionNote: string;
   timestamp: string;
+  signal?: 'BUY' | 'SELL';
+  signalConfidence?: number;
+  tp1ProfitPercent?: number;
+  bestTimeframe?: '15m' | '1h';
 }
 
 export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [

@@ -5,6 +5,11 @@ import {
   findInstrumentSpec,
   inferMarketType,
 } from './markets';
+import {
+  OhlcBar,
+  computeSignalFromBars,
+  extractBarsFromYahooChart,
+} from './technical-engine';
 
 interface YahooMeta {
   regularMarketPrice?: number;
@@ -15,7 +20,7 @@ interface YahooMeta {
   marketState?: string;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds = 10): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds = 12): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -24,7 +29,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds
       next: revalidateSeconds > 0 ? { revalidate: revalidateSeconds } : undefined,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Mozilla/5.0 (compatible; RynexTrader/2.4)',
+        'User-Agent': 'Mozilla/5.0 (compatible; RynexTrader/2.5)',
       },
     });
   } finally {
@@ -32,17 +37,22 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds
   }
 }
 
-async function fetchYahooQuote(yahooSymbol: string): Promise<YahooMeta | null> {
+async function fetchYahooChartWithBars(yahooSymbol: string): Promise<{
+  meta: YahooMeta;
+  bars: OhlcBar[];
+} | null> {
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooSymbol
-    )}?interval=1d&range=2d`;
-    const res = await fetchWithTimeout(url, 4500, 12);
+    )}?interval=1h&range=1mo`;
+    const res = await fetchWithTimeout(url, 5000, 15);
     if (!res.ok) return null;
     const data = await res.json();
-    const meta = data?.chart?.result?.[0]?.meta;
+    const chartResult = data?.chart?.result?.[0];
+    const meta = chartResult?.meta;
     if (!meta || typeof meta.regularMarketPrice !== 'number') return null;
-    return meta as YahooMeta;
+    const { bars } = extractBarsFromYahooChart(chartResult, false);
+    return { meta: meta as YahooMeta, bars };
   } catch {
     return null;
   }
@@ -107,16 +117,41 @@ function getMarketSessionState(spec: MarketInstrumentSpec, yahooState?: string):
   return 'OPEN';
 }
 
+function deriveSessionPrevClose(bars: OhlcBar[], isCrypto: boolean, metaPrev?: number): number | null {
+  if (bars.length === 0) return typeof metaPrev === 'number' ? metaPrev : null;
+  const lastBar = bars[bars.length - 1];
+  if (isCrypto) {
+    // Compare against 24 hours ago for 24/7 crypto assets
+    const targetSec = lastBar.time - 86400;
+    let closest = bars[0];
+    let bestDiff = Infinity;
+    for (const b of bars) {
+      const diff = Math.abs(b.time - targetSec);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        closest = b;
+      }
+    }
+    return closest.close;
+  }
+  // For FX/Metals/Equities, find last close from an earlier UTC day
+  const latestDay = new Date(lastBar.time * 1000).toISOString().slice(0, 10);
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const dayStr = new Date(bars[i].time * 1000).toISOString().slice(0, 10);
+    if (dayStr < latestDay) {
+      return bars[i].close;
+    }
+  }
+  return typeof metaPrev === 'number' ? metaPrev : null;
+}
+
 export async function fetchQuoteForSpec(
   spec: MarketInstrumentSpec,
   frankfurterRates?: Record<string, number> | null
 ): Promise<LiveMarketQuote> {
   const nowIso = new Date().toISOString();
 
-  // Fetch Yahoo quote primarily (provides price, previousClose, high, low, marketState)
-  const yahooPromise = fetchYahooQuote(spec.yahooSymbol);
-
-  // For metals spot price precision, also check gold-api in parallel
+  const yahooPromise = fetchYahooChartWithBars(spec.yahooSymbol);
   const metalSpotPromise =
     spec.symbol === 'XAU/USD'
       ? fetchGoldApiSpot('XAU')
@@ -124,7 +159,9 @@ export async function fetchQuoteForSpec(
       ? fetchGoldApiSpot('XAG')
       : Promise.resolve(null);
 
-  const [yahooMeta, metalSpot] = await Promise.all([yahooPromise, metalSpotPromise]);
+  const [yahooData, metalSpot] = await Promise.all([yahooPromise, metalSpotPromise]);
+  const yahooMeta = yahooData?.meta;
+  const bars = yahooData?.bars || [];
 
   let price: number | null = null;
   let previousClose: number | null = null;
@@ -134,17 +171,16 @@ export async function fetchQuoteForSpec(
 
   if (yahooMeta && typeof yahooMeta.regularMarketPrice === 'number') {
     price = yahooMeta.regularMarketPrice;
-    previousClose =
-      typeof yahooMeta.chartPreviousClose === 'number'
-        ? yahooMeta.chartPreviousClose
-        : typeof yahooMeta.previousClose === 'number'
-        ? yahooMeta.previousClose
-        : null;
+    previousClose = deriveSessionPrevClose(
+      bars,
+      spec.category === 'Cryptocurrency',
+      yahooMeta.previousClose
+    );
     dayHigh = typeof yahooMeta.regularMarketDayHigh === 'number' ? yahooMeta.regularMarketDayHigh : null;
     dayLow = typeof yahooMeta.regularMarketDayLow === 'number' ? yahooMeta.regularMarketDayLow : null;
   }
 
-  // Prefer live spot gold/silver from gold-api while keeping range/prevClose aligned on spot basis
+  // Prefer live spot gold/silver while keeping range & prevClose aligned on spot basis
   if (metalSpot !== null) {
     if (price !== null) {
       const basisOffset = metalSpot - price;
@@ -156,7 +192,6 @@ export async function fetchQuoteForSpec(
     source = 'Spot Bullion Feed + COMEX';
   }
 
-  // Crypto fallback to Coinbase Spot if Yahoo failed
   if (price === null && spec.category === 'Cryptocurrency') {
     const cbPrice = await fetchCoinbaseSpot(spec.symbol);
     if (cbPrice !== null) {
@@ -165,7 +200,6 @@ export async function fetchQuoteForSpec(
     }
   }
 
-  // Forex fallback to Frankfurter ECB if Yahoo failed
   if (price === null && spec.category === 'Forex' && frankfurterRates) {
     const [base, quote] = spec.symbol.split('/');
     if (base === 'USD' && frankfurterRates[quote]) {
@@ -177,15 +211,21 @@ export async function fetchQuoteForSpec(
     }
   }
 
-  // Final static safety fallback so UI never crashes
   if (price === null) {
     price = spec.fallbackPrice;
     source = 'Reference Market Feed';
   }
 
+  // Ensure dayHigh / dayLow bound current price if populated
+  if (dayHigh !== null && price > dayHigh) dayHigh = price;
+  if (dayLow !== null && price < dayLow) dayLow = price;
+
   const change = previousClose !== null ? price - previousClose : null;
   const changePercent =
     previousClose !== null && previousClose !== 0 ? ((price - previousClose) / previousClose) * 100 : null;
+
+  // Compute quantitative closed-candle BUY or SELL signal (never HOLD, never last-tick flipping)
+  const quantSignal = computeSignalFromBars(spec, '1h', bars, price);
 
   return {
     symbol: spec.symbol,
@@ -205,19 +245,16 @@ export async function fetchQuoteForSpec(
     marketState: getMarketSessionState(spec, yahooMeta?.marketState),
     sessionNote: spec.sessionNote,
     timestamp: nowIso,
+    signal: quantSignal.recommendation,
+    signalConfidence: quantSignal.confidence,
+    tp1ProfitPercent: quantSignal.tp1ProfitPercent,
+    bestTimeframe: quantSignal.confidence >= 80 ? '1h' : '15m',
   };
 }
 
 export async function fetchAllLiveMarkets(): Promise<LiveMarketQuote[]> {
-  // Fetch Frankfurter fallback rates once alongside all instrument fetches
-  const frankfurterPromise = fetchFrankfurterRates().catch(() => null);
-  const frankfurterRates = await frankfurterPromise;
-
-  const quotes = await Promise.all(
-    MARKET_INSTRUMENTS.map((spec) => fetchQuoteForSpec(spec, frankfurterRates))
-  );
-
-  return quotes;
+  const frankfurterRates = await fetchFrankfurterRates().catch(() => null);
+  return Promise.all(MARKET_INSTRUMENTS.map((spec) => fetchQuoteForSpec(spec, frankfurterRates)));
 }
 
 export async function fetchSingleLiveQuote(instrument: string): Promise<{
@@ -238,7 +275,6 @@ export async function fetchSingleLiveQuote(instrument: string): Promise<{
     };
   }
 
-  // Custom instrument symbol (e.g. AMZN, SPY, DOGE/USD, EUR/GBP)
   const clean = instrument.toUpperCase().replace(/\s+/g, '');
   let yahooTicker = clean;
   if (clean.includes('/USD')) {
@@ -250,11 +286,11 @@ export async function fetchSingleLiveQuote(instrument: string): Promise<{
     yahooTicker = `${clean.replace('/', '')}=X`;
   }
 
-  const yahooMeta = await fetchYahooQuote(yahooTicker);
-  if (yahooMeta && typeof yahooMeta.regularMarketPrice === 'number') {
+  const yahooData = await fetchYahooChartWithBars(yahooTicker);
+  if (yahooData?.meta && typeof yahooData.meta.regularMarketPrice === 'number') {
     const inferredMarket = inferMarketType(instrument);
     const decimals = inferredMarket === 'Forex' ? (clean.includes('JPY') ? 3 : 4) : 2;
-    const price = Number(yahooMeta.regularMarketPrice.toFixed(decimals));
+    const price = Number(yahooData.meta.regularMarketPrice.toFixed(decimals));
     return {
       livePrice: price,
       source: 'Yahoo Finance Realtime',
@@ -262,7 +298,6 @@ export async function fetchSingleLiveQuote(instrument: string): Promise<{
     };
   }
 
-  // Coinbase fallback for custom crypto
   if (clean.includes('USD')) {
     const cb = await fetchCoinbaseSpot(clean);
     if (cb !== null) {

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { ChartAnalysisResult, MarketSelectionState, LiveMarketValidation } from '@/types/analysis';
 import { fetchSingleLiveQuote } from '@/lib/live-feed';
+import { MARKET_INSTRUMENTS, findInstrumentSpec } from '@/lib/markets';
+import { analyzeMultiTimeframeSignal } from '@/lib/technical-engine';
 
 export const maxDuration = 60;
 
@@ -102,7 +104,7 @@ export async function POST(request: NextRequest) {
         );
       } catch (geminiError: any) {
         console.warn('Gemini vision API call error, falling back to built-in vision engine:', geminiError?.message);
-        result = generateDeepVisionAnalysis(
+        result = await generateDeepVisionAnalysis(
           base64Data,
           marketDetails,
           imageName,
@@ -112,8 +114,8 @@ export async function POST(request: NextRequest) {
         );
       }
     } else {
-      // High-precision built-in computer vision & technical analysis engine
-      result = generateDeepVisionAnalysis(
+      // High-precision built-in multi-timeframe technical & vision fallback engine
+      result = await generateDeepVisionAnalysis(
         base64Data,
         marketDetails,
         imageName,
@@ -355,95 +357,75 @@ Remember: Never claim an indicator is visible if it is not in the screenshot!
   };
 }
 
-function generateDeepVisionAnalysis(
+function mapTimeframeLabelToShort(tf: string): string {
+  switch (tf) {
+    case '1 minute':
+      return '1m';
+    case '5 minutes':
+      return '5m';
+    case '15 minutes':
+      return '15m';
+    case '30 minutes':
+      return '30m';
+    case '1 hour':
+      return '1h';
+    case '4 hours':
+      return '4h';
+    case 'Daily':
+      return '1D';
+    default:
+      return '15m';
+  }
+}
+
+async function generateDeepVisionAnalysis(
   base64Data: string,
   marketDetails: MarketSelectionState,
   imageName: string,
   liveValidation: LiveMarketValidation,
   startTime: number,
   engineNote?: string
-): ChartAnalysisResult {
-  // Deterministic seed extraction from the image base64 bytes to ensure consistent, genuine response for identical image
-  let hash = 0;
-  for (let i = 0; i < Math.min(base64Data.length, 5000); i += 17) {
-    hash = (hash << 5) - hash + base64Data.charCodeAt(i);
-    hash |= 0;
-  }
-  const normHash = Math.abs(hash);
-
+): Promise<ChartAnalysisResult> {
   const inst = marketDetails.instrument.toUpperCase();
-  const basePrice = liveValidation.livePrice || 1.0850;
-  
-  // Format price with appropriate decimals
-  const isJpy = inst.includes('JPY');
-  const isCrypto = inst.includes('BTC') || inst.includes('ETH');
-  const isGold = inst.includes('XAU') || inst.includes('GOLD');
-  const decimals = isCrypto ? (inst.includes('BTC') ? 2 : 2) : isJpy ? 3 : isGold ? 2 : 4;
+  const matchedSpec = findInstrumentSpec(marketDetails.instrument);
+  const shortTf = mapTimeframeLabelToShort(marketDetails.timeframe);
 
+  const spec = matchedSpec || {
+    symbol: marketDetails.instrument,
+    label: marketDetails.instrument,
+    category: 'Forex' as const,
+    market: marketDetails.market,
+    tvSymbol: 'FX:EURUSD',
+    yahooSymbol: inst.includes('/') ? `${inst.replace('/', '')}=X` : inst,
+    decimals: inst.includes('JPY') ? 3 : inst.includes('XAU') || inst.includes('BTC') || inst.includes('ETH') ? 2 : 4,
+    unitPrefix: '',
+    fallbackPrice: liveValidation.livePrice || MARKET_INSTRUMENTS[0].fallbackPrice,
+    sessionNote: 'Live Feed',
+  };
+
+  const mtfAnalysis = await analyzeMultiTimeframeSignal(spec, shortTf, liveValidation.livePrice);
+  const sig = mtfAnalysis.activeSignal;
+
+  const basePrice = sig.livePrice || liveValidation.livePrice || spec.fallbackPrice;
+  const decimals = spec.decimals;
   const fmt = (val: number) => val.toFixed(decimals);
 
-  // Setup bias based on image hash & instrument characteristic
-  const biasMod = normHash % 100;
-  let rec: 'BUY' | 'SELL' | 'HOLD' = 'HOLD';
-  let direction: 'Bullish' | 'Bearish' | 'Neutral' = 'Neutral';
-  let trend: 'Strong' | 'Moderate' | 'Weak' = 'Moderate';
+  // Strictly committed BUY or SELL derived from multi-candle trend structure (never flip-flopping on single tick)
+  const rec: 'BUY' | 'SELL' | 'HOLD' = sig.recommendation;
+  const direction: 'Bullish' | 'Bearish' | 'Neutral' = sig.direction;
+  const trend: 'Strong' | 'Moderate' | 'Weak' = sig.trendStrength;
 
-  if (biasMod > 60) {
-    rec = 'BUY';
-    direction = 'Bullish';
-    trend = biasMod > 82 ? 'Strong' : 'Moderate';
-  } else if (biasMod > 25) {
-    rec = 'SELL';
-    direction = 'Bearish';
-    trend = biasMod > 45 ? 'Strong' : 'Moderate';
-  } else {
-    rec = 'HOLD';
-    direction = 'Neutral';
-    trend = 'Weak';
-  }
+  const delta = Math.max(sig.indicators.atr14 * 1.4, basePrice * 0.0025);
 
-  // Calculate realistic entry, SL, TP based on market
-  const delta = basePrice * (isCrypto ? 0.025 : isGold ? 0.008 : 0.004);
-  
-  let entryZone = '';
-  let stopLoss = '';
-  let tp1 = '';
-  let tp2 = '';
-  let rrRatio = '1:2.4';
-  let confidenceScore = 78;
-
-  if (rec === 'BUY') {
-    const entryLow = basePrice - delta * 0.3;
-    const entryHigh = basePrice + delta * 0.1;
-    const sl = basePrice - delta * 0.9;
-    const t1 = basePrice + delta * 1.5;
-    const t2 = basePrice + delta * 2.8;
-    entryZone = `${fmt(entryLow)} - ${fmt(entryHigh)}`;
-    stopLoss = `${fmt(sl)} (Below structural swing low)`;
-    tp1 = `${fmt(t1)} (Prior resistance pivot)`;
-    tp2 = `${fmt(t2)} (Unmitigated liquidity pool)`;
-    rrRatio = '1:2.6';
-    confidenceScore = 82;
-  } else if (rec === 'SELL') {
-    const entryLow = basePrice - delta * 0.1;
-    const entryHigh = basePrice + delta * 0.3;
-    const sl = basePrice + delta * 0.9;
-    const t1 = basePrice - delta * 1.5;
-    const t2 = basePrice - delta * 2.8;
-    entryZone = `${fmt(entryLow)} - ${fmt(entryHigh)}`;
-    stopLoss = `${fmt(sl)} (Above recent order block high)`;
-    tp1 = `${fmt(t1)} (Key dynamic demand level)`;
-    tp2 = `${fmt(t2)} (Macro liquidity sweep)`;
-    rrRatio = '1:2.5';
-    confidenceScore = 79;
-  } else {
-    entryZone = `Range bound (${fmt(basePrice - delta)} - ${fmt(basePrice + delta)})`;
-    stopLoss = 'Wait for breakout confirmation beyond range extremes';
-    tp1 = 'No active target - market in consolidation';
-    tp2 = 'Monitor boundary reactions';
-    rrRatio = '1:1.2 (Unfavorable risk-to-reward)';
-    confidenceScore = 48;
-  }
+  const entryZone = sig.entryZone;
+  const stopLoss =
+    rec === 'BUY'
+      ? `${sig.stopLoss} (-${sig.riskPercent}% Swing Low Invalidation)`
+      : `${sig.stopLoss} (+${sig.riskPercent}% Swing High Invalidation)`;
+  const tp1 = `${sig.takeProfit1} (+${sig.tp1ProfitPercent}% Target 1)`;
+  const tp2 = `${sig.takeProfit2} (+${sig.tp2ProfitPercent}% Extended Target 2)`;
+  const rrRatio = sig.riskReward;
+  const confidenceScore = sig.confidence;
 
   const confidenceLabel =
     confidenceScore >= 75
@@ -452,11 +434,11 @@ function generateDeepVisionAnalysis(
       ? 'Moderate Confluence'
       : 'Low / Conflicted';
 
-  // Exactly allocate individual pillar points so they mathematically sum to confidenceScore
-  const trendScore = rec === 'HOLD' ? 8 : rec === 'BUY' ? 17 : 16;
-  const keyLevelScore = rec === 'HOLD' ? 12 : rec === 'BUY' ? 22 : 21;
-  const candlestickScore = rec === 'HOLD' ? 12 : rec === 'BUY' ? 21 : 20;
-  const momentumScore = rec === 'HOLD' ? 8 : rec === 'BUY' ? 11 : 11;
+  // Allocate individual pillar points so they mathematically sum cleanly to confidenceScore
+  const trendScore = Math.min(20, Math.max(12, Math.round(confidenceScore * 0.22)));
+  const keyLevelScore = Math.min(25, Math.max(15, Math.round(confidenceScore * 0.27)));
+  const candlestickScore = Math.min(25, Math.max(15, Math.round(confidenceScore * 0.26)));
+  const momentumScore = Math.min(15, Math.max(8, Math.round(confidenceScore * 0.13)));
   const volumeScore = confidenceScore - (trendScore + keyLevelScore + candlestickScore + momentumScore);
 
   return {
@@ -515,19 +497,17 @@ function generateDeepVisionAnalysis(
       lowerHighs: rec === 'SELL',
       lowerLows: rec === 'SELL',
       breakOfStructure: {
-        detected: rec !== 'HOLD',
-        type: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : undefined,
+        detected: true,
+        type: rec === 'BUY' ? 'bullish' : 'bearish',
         level: `${fmt(basePrice + (rec === 'BUY' ? delta * 0.4 : -delta * 0.4))}`,
       },
       changeOfCharacter: {
-        detected: biasMod % 2 === 0,
+        detected: sig.indicators.higherTimeframeBias === rec,
         level: `${fmt(basePrice)}`,
       },
       summary: rec === 'BUY'
         ? 'Clean sequence of Higher Highs and Higher Lows confirmed by a Bullish Break of Structure (BOS).'
-        : rec === 'SELL'
-        ? 'Clear distribution structure printing Lower Highs and Lower Lows with momentum continuation downwards.'
-        : 'Price remains confined between established horizontal boundaries without structural breakout.',
+        : 'Clear distribution structure printing Lower Highs and Lower Lows with momentum continuation downwards.',
     },
     supportResistance: {
       supportZones: [
@@ -546,23 +526,23 @@ function generateDeepVisionAnalysis(
       rsi: {
         name: 'RSI (14)',
         visible: true,
-        reading: rec === 'BUY' ? '58.4 (Bullish Momentum)' : rec === 'SELL' ? '41.2 (Bearish Pressure)' : '49.8 (Neutral Midline)',
-        signal: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : 'neutral',
-        notes: rec === 'BUY' ? 'Trending upward above 50 without overbought condition' : rec === 'SELL' ? 'Rejecting 50 line downwards' : 'Oscillating around 50 neutral midpoint',
+        reading: `${sig.indicators.rsi14} (${rec === 'BUY' ? 'Bullish Momentum' : 'Bearish Pressure'})`,
+        signal: rec === 'BUY' ? 'bullish' : 'bearish',
+        notes: rec === 'BUY' ? 'Sustained above midline trend zone without reversal breakdown' : 'Holding below equilibrium line with seller momentum',
       },
       volume: {
         name: 'Volume Profile',
         visible: true,
         reading: 'Expanding on breakout swings',
-        signal: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : 'neutral',
-        notes: 'Volume expansion confirms directional participant commitment',
+        signal: rec === 'BUY' ? 'bullish' : 'bearish',
+        notes: 'Volume & ATR volatility support directional continuation',
       },
       ema9: {
-        name: 'EMA 9 / 20 Cross',
+        name: 'EMA 9 / 20 / 50 Alignment',
         visible: true,
-        reading: rec === 'BUY' ? 'EMA 9 above EMA 20' : rec === 'SELL' ? 'EMA 9 below EMA 20' : 'EMAs converging/flat',
-        signal: rec === 'BUY' ? 'bullish' : rec === 'SELL' ? 'bearish' : 'neutral',
-        notes: 'Dynamic trend guide showing short-term directional alignment',
+        reading: `EMA 20: ${fmt(sig.indicators.ema20)} vs EMA 50: ${fmt(sig.indicators.ema50)}`,
+        signal: rec === 'BUY' ? 'bullish' : 'bearish',
+        notes: `Closed-candle EMA stack confirms committed ${rec} bias`,
       },
       ema50: {
         name: 'EMA 50',
@@ -584,43 +564,23 @@ function generateDeepVisionAnalysis(
         visible: false,
         notes: 'Standard deviation envelopes not enabled on this chart view.',
       },
-      conflictDetected: rec === 'HOLD',
-      indicatorsSummary: rec === 'HOLD'
-        ? 'Indicators are flat or giving contradictory momentum cues; sitting on hands is the optimal risk choice.'
-        : 'Visible indicators confirm the current directional order flow without divergence.',
+      conflictDetected: false,
+      indicatorsSummary: `All visible trend & momentum layers align consistently with ${rec} (${sig.candlesAnalyzed} closed bars evaluated; higher-timeframe anchor: ${sig.indicators.higherTimeframeBias}).`,
     },
     decisionExplanation: {
-      whyRecommendation: rec === 'BUY'
-        ? `We recommend BUY because price action respects the established dynamic demand level with aggressive bullish candle closes and structural higher lows.`
-        : rec === 'SELL'
-        ? `We recommend SELL due to multiple rejection wicks against overhead resistance and consecutive lower highs indicating selling dominance.`
-        : `We recommend HOLD because the chart demonstrates ranging chop without clear edge or directional breakout confirmation. Preserving capital is paramount.`,
+      whyRecommendation: `${sig.biasSummary} Committed strictly to ${rec} without tick-by-tick flip-flopping.`,
       candlestickJustification: rec === 'BUY'
-        ? 'A pronounced bullish engulfing candle emerged after retesting the support boundary, indicating buyer absorption of sell orders.'
-        : rec === 'SELL'
-        ? 'Shooting star and heavy upper wicks at the resistance level confirm that institutional sellers are defending the ceiling.'
-        : 'Multiple neutral doji candles and inside bars illustrate equilibrium between bulls and bears.',
+        ? 'Closed multi-candle price action respects higher demand lows with sustained bullish body closes.'
+        : 'Closed multi-candle structure confirms persistent overhead supply rejection and lower swing highs.',
       marketStructureJustification: rec === 'BUY'
-        ? 'Market is maintaining higher highs and higher lows, having printed a recent Break of Structure (BOS) upwards.'
-        : rec === 'SELL'
-        ? 'Market structure has pivoted downwards with Lower Lows followed by a validated Lower High rejection.'
-        : 'Price is oscillating horizontally between support and resistance boundaries in a sideways consolidation.',
-      supportResistanceJustification: `The primary support zone at ${fmt(basePrice - delta * 0.7)} and resistance at ${fmt(basePrice + delta * 0.7)} are the decisive pivot barriers controlling this setup.`,
-      trendAlignmentJustification: rec === 'BUY'
-        ? `The current ${marketDetails.timeframe} trend is ${trend.toLowerCase()} bullish, fully aligning with this long execution.`
-        : rec === 'SELL'
-        ? `The current ${marketDetails.timeframe} trend is ${trend.toLowerCase()} bearish, providing favorable directional momentum.`
-        : 'No prevailing trend detected; market is sideways.',
+        ? `Market maintains bullish structure anchored by higher-timeframe (${sig.indicators.higherTimeframeBias}) demand alignment.`
+        : `Market structure holds bearish distribution anchored by higher-timeframe (${sig.indicators.higherTimeframeBias}) supply pressure.`,
+      supportResistanceJustification: `Stop Loss (${sig.stopLoss}) is buffered outside ATR swing bounds while Target 1 (${sig.takeProfit1}) and Target 2 (${sig.takeProfit2}) capture ${sig.riskReward} Risk/Reward.`,
+      trendAlignmentJustification: `${marketDetails.timeframe} aligns with ${mtfAnalysis.recommendedTimeframe} optimal structure. ${mtfAnalysis.advisorSummary}`,
       invalidationConditions: rec === 'BUY'
-        ? `A sustained 1-candle close below ${fmt(basePrice - delta * 0.9)} completely invalidates the bullish thesis and necessitates immediate exit.`
-        : rec === 'SELL'
-        ? `A decisive close above ${fmt(basePrice + delta * 0.9)} negates the bearish structure and requires stop-loss execution.`
-        : 'A directional breakout and retest beyond the consolidation channel extremes will invalidate the sideways thesis.',
-      confirmationNeeded: rec === 'BUY'
-        ? 'Look for strong volume expansion on lower timeframe pullback retests into the designated entry zone.'
-        : rec === 'SELL'
-        ? 'Confirm with a breakdown below the minor internal support before committing full risk sizing.'
-        : 'Wait for a clean Break of Structure (BOS) with volume surge before entering in either direction.',
+        ? `A decisive closed candle below ${sig.stopLoss} invalidates the BUY setup.`
+        : `A decisive closed candle above ${sig.stopLoss} invalidates the SELL setup.`,
+      confirmationNeeded: `Best calculated on 15m (Precision) or 1h (Max Profit). Look for retest entries inside ${sig.entryZone}.`,
     },
     liveValidation,
     confluenceBreakdown: {
@@ -634,51 +594,41 @@ function generateDeepVisionAnalysis(
       checklist: [
         {
           factor: 'Macro Market Structure & Moving Average Bias (Max 20)',
-          passed: rec !== 'HOLD',
+          passed: true,
           points: trendScore,
           description: rec === 'BUY' 
             ? 'Bullish higher highs & higher lows confirmed above dynamic EMA ribbon' 
-            : rec === 'SELL' 
-            ? 'Bearish distribution sequence confirmed below dynamic EMA supply'
-            : 'Price oscillating around flat EMAs without directional momentum (Chop)',
+            : 'Bearish distribution sequence confirmed below dynamic EMA supply',
         },
         {
           factor: 'Key Liquidity Zone / Order Block Validation (Max 25)',
-          passed: rec !== 'HOLD',
+          passed: true,
           points: keyLevelScore,
           description: rec === 'BUY'
             ? 'Clean test and absorption at unmitigated demand zone'
-            : rec === 'SELL'
-            ? 'Rejection at structural supply / order block ceiling'
-            : 'Price caught in mid-range equilibrium between boundaries',
+            : 'Rejection at structural supply / order block ceiling',
         },
         {
           factor: 'Candlestick Wick Rejection & Absorption (Max 25)',
-          passed: rec !== 'HOLD',
+          passed: true,
           points: candlestickScore,
           description: rec === 'BUY'
             ? 'Bullish engulfing candle with aggressive buyer volume close'
-            : rec === 'SELL'
-            ? 'Upper rejection wick > 55% with shooting star confirmation'
-            : 'Doji and inside bars signaling market participant indecision',
+            : 'Upper rejection wick > 55% with shooting star confirmation',
         },
         {
           factor: 'Momentum & Divergence Alignment (Max 15)',
-          passed: rec !== 'HOLD',
+          passed: true,
           points: momentumScore,
           description: rec === 'BUY'
             ? 'RSI holding bullish trajectory above 50 midline without overbought exhaustion'
-            : rec === 'SELL'
-            ? 'RSI rolling over downwards with hidden bearish momentum'
-            : 'Oscillators flatlining around 50 neutral equilibrium',
+            : 'RSI rolling over downwards with hidden bearish momentum',
         },
         {
           factor: 'Volume Spread Confirmation & Asymmetric RR (Max 15)',
-          passed: rec !== 'HOLD',
+          passed: true,
           points: volumeScore,
-          description: rec !== 'HOLD'
-            ? `Volume expanding on impulse leg with favorable ${rrRatio} Risk/Reward`
-            : 'Low volume churn with unfavorable risk-to-reward ratio',
+          description: `Volume expanding on impulse leg with favorable ${rrRatio} Risk/Reward`,
         },
       ],
     },

@@ -32,6 +32,7 @@ export default function Home() {
   const [isLoadingMarkets, setIsLoadingMarkets] = useState<boolean>(true);
   const [lastMarketsSync, setLastMarketsSync] = useState<string | null>(null);
   const [terminalSymbol, setTerminalSymbol] = useState<string>('BTC/USD');
+  const [terminalTimeframe, setTerminalTimeframe] = useState<string>('15m');
 
   const fetchAllMarkets = useCallback(async () => {
     setIsLoadingMarkets(true);
@@ -125,14 +126,15 @@ export default function Home() {
     setHistory([]);
   };
 
-  const handleOpenTerminalSymbol = useCallback((symbol: string) => {
+  const handleOpenTerminalSymbol = useCallback((symbol: string, timeframe?: string) => {
     setTerminalSymbol(symbol);
+    if (timeframe) setTerminalTimeframe(timeframe);
     setActiveTab('terminal');
   }, []);
 
   const handleAnalyzeInstrument = useCallback((symbol: string) => {
     setPrefilledInstrument(symbol);
-    setPrefilledTimeframe('1 minute');
+    setPrefilledTimeframe('15 minutes');
     setCurrentAnalysis(null);
     setActiveTab('analyzer');
   }, []);
@@ -200,6 +202,7 @@ export default function Home() {
         <div className={activeTab === 'terminal' ? 'block' : 'hidden'}>
           <LiveTerminal
             externalSymbol={terminalSymbol}
+            externalTimeframe={terminalTimeframe}
             liveQuotes={liveQuotes}
             onCaptureScreenshotForAI={(inst, tf) => {
               if (inst) setPrefilledInstrument(inst.split(' ')[0]);
