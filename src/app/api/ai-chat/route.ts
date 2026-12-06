@@ -282,11 +282,16 @@ Respond concisely in markdown:`;
       });
     }
 
+    const topPick =
+      wantsAllMarkets && allMarkets && allMarkets.length > 0
+        ? [...allMarkets].sort((a, b) => (b.signalConfidence ?? 70) - (a.signalConfidence ?? 70))[0]
+        : null;
+
     return NextResponse.json({
       reply: replyText,
-      detectedSymbol: spec.symbol,
-      detectedTimeframe: tf,
-      signal: mtf.activeSignal.recommendation,
+      detectedSymbol: topPick ? topPick.symbol : spec.symbol,
+      detectedTimeframe: topPick ? topPick.bestTimeframe || '1h' : tf,
+      signal: topPick ? topPick.signal || 'BUY' : mtf.activeSignal.recommendation,
       recommendedTimeframe: mtf.recommendedTimeframe,
       engineUsed,
       timestamp: new Date().toISOString(),

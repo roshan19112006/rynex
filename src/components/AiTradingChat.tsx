@@ -51,8 +51,8 @@ const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '1h'] as const;
 function renderFormattedLine(line: string, idx: number) {
   if (!line.trim()) return <div key={idx} className="h-1.5" />;
 
-  // Split by **bold** or `code`
-  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  // Split by **bold**, *italic*, or `code`
+  const tokens = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
   return (
     <p key={idx} className="leading-relaxed">
       {tokens.map((tok, i) => {
@@ -82,6 +82,13 @@ function renderFormattedLine(line: string, idx: number) {
             <strong key={i} className="font-bold text-white">
               {inner}
             </strong>
+          );
+        }
+        if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) {
+          return (
+            <em key={i} className="italic text-slate-300">
+              {tok.slice(1, -1)}
+            </em>
           );
         }
         if (tok.startsWith('`') && tok.endsWith('`')) {
@@ -348,9 +355,9 @@ export const AiTradingChat: React.FC<AiTradingChatProps> = memo(function AiTradi
                         <button
                           type="button"
                           onClick={() => onOpenChart(msg.detectedSymbol!, msg.detectedTimeframe)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[10px] font-bold transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 text-[10px] font-bold transition whitespace-nowrap shrink-0"
                         >
-                          <CandlestickChart className="w-3 h-3" />
+                          <CandlestickChart className="w-3 h-3 shrink-0" />
                           <span>
                             Open {msg.detectedSymbol} ({msg.detectedTimeframe || '15m'})
                           </span>
@@ -378,14 +385,14 @@ export const AiTradingChat: React.FC<AiTradingChatProps> = memo(function AiTradi
           </div>
 
           {/* Quick Prompt Chips */}
-          <div className="px-3 py-2 bg-slate-950/90 border-t border-slate-800/80 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+          <div className="px-3 py-2 bg-slate-950/90 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
             {QUICK_PROMPTS.map((q) => (
               <button
                 key={q}
                 type="button"
                 disabled={isSending}
                 onClick={() => sendMessage(q)}
-                className="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/40 text-[10px] text-slate-300 whitespace-nowrap transition shrink-0"
+                className="px-2 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/40 text-[10px] text-slate-300 whitespace-nowrap transition"
               >
                 {q}
               </button>
