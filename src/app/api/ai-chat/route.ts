@@ -154,7 +154,7 @@ function buildQuantitativeReply(params: {
   const expiryUtc = locked.expiryTime.substring(11, 16) + ' UTC';
 
   return [
-    `**${spec.symbol} (${locked.timeframeLabel}) — Locked Signal: **${locked.recommendation}****`,
+    `**${spec.symbol} (${locked.timeframeLabel}) — Locked Signal:** **${locked.recommendation}**`,
     ...warningBlock,
     `• **Status:** LOCKED (${startUtc} → ${expiryUtc}) • **Trend:** ${locked.marketTrend}`,
     `• **Live Price:** \`${priceDisplay}\` | **Locked Entry:** \`${locked.entryPrice}\``,
