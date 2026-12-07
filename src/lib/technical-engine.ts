@@ -120,7 +120,7 @@ export interface LiveDivergenceAlert {
 }
 
 export interface TimeframeMetaSpec {
-  id: '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
+  id: '5m' | '10m' | '15m' | '1m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
   label: string;
   horizonDescription: string;
   horizonType: 'Intraday' | 'Long-Term';
@@ -132,119 +132,46 @@ export interface TimeframeMetaSpec {
 
 export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
   {
-    id: '1m',
-    label: '1 Minute',
-    horizonDescription: 'Next 1-minute candle window',
-    horizonType: 'Intraday',
-    durationMs: 60_000,
-    yahooInterval: '1m',
-    yahooRange: '5d',
-    tvInterval: '1',
-  },
-  {
     id: '5m',
     label: '5 Minutes',
-    horizonDescription: 'Next 5-minute candle window',
+    horizonDescription: 'Next 5-minute prediction window (from completed 1m bars)',
     horizonType: 'Intraday',
     durationMs: 300_000,
-    yahooInterval: '5m',
-    yahooRange: '1mo',
+    yahooInterval: '1m',
+    yahooRange: '5d',
     tvInterval: '5',
+  },
+  {
+    id: '10m',
+    label: '10 Minutes',
+    horizonDescription: 'Next 10-minute prediction window (from completed 1m bars)',
+    horizonType: 'Intraday',
+    durationMs: 600_000,
+    yahooInterval: '1m',
+    yahooRange: '5d',
+    tvInterval: '10',
   },
   {
     id: '15m',
     label: '15 Minutes',
-    horizonDescription: 'Next 15-minute candle window',
+    horizonDescription: 'Next 15-minute prediction window (from completed 1m bars)',
     horizonType: 'Intraday',
     durationMs: 900_000,
-    yahooInterval: '15m',
-    yahooRange: '1mo',
+    yahooInterval: '1m',
+    yahooRange: '5d',
     tvInterval: '15',
-  },
-  {
-    id: '30m',
-    label: '30 Minutes',
-    horizonDescription: 'Next 30-minute candle window',
-    horizonType: 'Intraday',
-    durationMs: 1_800_000,
-    yahooInterval: '30m',
-    yahooRange: '1mo',
-    tvInterval: '30',
-  },
-  {
-    id: '1h',
-    label: '1 Hour',
-    horizonDescription: 'Next 1-hour candle window',
-    horizonType: 'Intraday',
-    durationMs: 3_600_000,
-    yahooInterval: '60m',
-    yahooRange: '3mo',
-    tvInterval: '60',
-  },
-  {
-    id: '4h',
-    label: '4 Hours',
-    horizonDescription: 'Next 4-hour swing window',
-    horizonType: 'Intraday',
-    durationMs: 14_400_000,
-    yahooInterval: '60m',
-    yahooRange: '6mo',
-    tvInterval: '240',
-  },
-  {
-    id: '1D',
-    label: '1 Day',
-    horizonDescription: 'Next 24-hour daily swing outlook',
-    horizonType: 'Long-Term',
-    durationMs: 86_400_000,
-    yahooInterval: '1d',
-    yahooRange: '2y',
-    tvInterval: 'D',
-  },
-  {
-    id: '1W',
-    label: '1 Week',
-    horizonDescription: 'Next 7-day weekly position outlook',
-    horizonType: 'Long-Term',
-    durationMs: 7 * 86_400_000,
-    yahooInterval: '1wk',
-    yahooRange: '5y',
-    tvInterval: 'W',
-  },
-  {
-    id: '1M',
-    label: '1 Month',
-    horizonDescription: 'Next 30-day macro position outlook',
-    horizonType: 'Long-Term',
-    durationMs: 30 * 86_400_000,
-    yahooInterval: '1mo',
-    yahooRange: 'max',
-    tvInterval: 'M',
   },
 ];
 
 export function getTimeframeSpec(tf: string): TimeframeMetaSpec {
-  const normalized = tf.trim();
-  // Exact id match first so '1m' (1 Minute) and '1M' (1 Month) stay strictly distinct!
-  const exactId = SUPPORTED_TIMEFRAMES.find((item) => item.id === normalized);
-  if (exactId) return exactId;
-
-  const lower = normalized.toLowerCase();
-  if (lower === '1 month' || lower === 'monthly' || lower === '1mo') {
-    return SUPPORTED_TIMEFRAMES[8];
+  const normalized = tf.trim().toLowerCase();
+  if (normalized === '15m' || normalized === '15 minutes' || normalized === '15min') {
+    return SUPPORTED_TIMEFRAMES[2];
   }
-  if (lower === '1 week' || lower === 'weekly' || lower === '1w' || lower === '1wk') {
-    return SUPPORTED_TIMEFRAMES[7];
+  if (normalized === '10m' || normalized === '10 minutes' || normalized === '10min') {
+    return SUPPORTED_TIMEFRAMES[1];
   }
-  if (lower === '1 day' || lower === 'daily' || lower === '1d') {
-    return SUPPORTED_TIMEFRAMES[6];
-  }
-
-  return (
-    SUPPORTED_TIMEFRAMES.find(
-      (item) => item.id.toLowerCase() === lower || item.label.toLowerCase() === lower
-    ) || SUPPORTED_TIMEFRAMES[6] // Default cleanly to 1D long-term swing
-  );
+  return SUPPORTED_TIMEFRAMES[0]; // Default strictly to 5m
 }
 
 /**
@@ -681,9 +608,9 @@ export function buildLockedPredictionFromBars(
       ? livePriceRef
       : lastClosed
       ? lastClosed.close
-      : spec.fallbackPrice;
+      : null;
 
-  if (closedBars.length < 25) {
+  if (closedBars.length < 25 || anchorPrice === null) {
     return {
       id: `sig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       lockKey: window.lockKey,
@@ -695,8 +622,8 @@ export function buildLockedPredictionFromBars(
       recommendation: 'HOLD',
       marketTrend: 'Sideways',
       macroTrend: macroTrendAnchor || 'Sideways',
-      entryPrice: fmt(anchorPrice),
-      entryNumeric: Number(anchorPrice.toFixed(spec.decimals)),
+      entryPrice: anchorPrice !== null ? fmt(anchorPrice) : 'DATA UNAVAILABLE',
+      entryNumeric: anchorPrice !== null ? Number(anchorPrice.toFixed(spec.decimals)) : 0,
       targetPrice: 'Await sufficient closed candles',
       targetPrice2: 'N/A',
       tp1Numeric: null,
@@ -722,9 +649,9 @@ export function buildLockedPredictionFromBars(
         macdSignal: 0,
         macdHistogram: 0,
         macdBias: 'Neutral',
-        ema9: Number(anchorPrice.toFixed(spec.decimals)),
-        ema21: Number(anchorPrice.toFixed(spec.decimals)),
-        ema50: Number(anchorPrice.toFixed(spec.decimals)),
+        ema9: anchorPrice !== null ? Number(anchorPrice.toFixed(spec.decimals)) : 0,
+        ema21: anchorPrice !== null ? Number(anchorPrice.toFixed(spec.decimals)) : 0,
+        ema50: anchorPrice !== null ? Number(anchorPrice.toFixed(spec.decimals)) : 0,
         ema200: null,
         supportZones: ['Insufficient closed bars'],
         resistanceZones: ['Insufficient closed bars'],

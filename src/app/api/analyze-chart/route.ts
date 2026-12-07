@@ -397,9 +397,12 @@ async function generateDeepVisionAnalysis(
     market: marketDetails.market,
     tvSymbol: 'FX:EURUSD',
     yahooSymbol: inst.includes('/') ? `${inst.replace('/', '')}=X` : inst,
+    twelveDataSymbol: marketDetails.instrument,
+    polygonSymbol: `C:${inst.replace('/', '')}`,
     decimals: inst.includes('JPY') ? 3 : inst.includes('XAU') || inst.includes('BTC') || inst.includes('ETH') ? 2 : 4,
+    pipSize: inst.includes('JPY') ? 0.01 : inst.includes('XAU') ? 0.1 : 0.0001,
+    maxSpreadPips: 5.0,
     unitPrefix: '',
-    fallbackPrice: liveValidation.livePrice || MARKET_INSTRUMENTS[0].fallbackPrice,
     sessionNote: 'Live Feed',
   };
 
@@ -410,7 +413,7 @@ async function generateDeepVisionAnalysis(
     liveValidation.apiSource
   );
 
-  const basePrice = sig.entryNumeric || liveValidation.livePrice || spec.fallbackPrice;
+  const basePrice = sig.entryNumeric || liveValidation.livePrice || liveValidation.screenshotPrice || 1.0;
   const decimals = spec.decimals;
   const fmt = (val: number) => val.toFixed(decimals);
 

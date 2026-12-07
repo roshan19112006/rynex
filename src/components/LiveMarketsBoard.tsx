@@ -10,19 +10,18 @@ import {
   Globe,
   RefreshCw,
   Search,
-  Sparkles,
-  TrendingUp,
-  TrendingDown,
-  Zap,
   Coins,
   Gem,
-  BarChart2,
   DollarSign,
   Award,
+  AlertTriangle,
+  WifiOff,
 } from 'lucide-react';
 import {
   LiveMarketQuote,
   MarketCategoryFilter,
+  PredictionHorizon,
+  SUPPORTED_HORIZONS,
   formatMarketPrice,
 } from '@/lib/markets';
 
@@ -30,8 +29,9 @@ interface LiveMarketsBoardProps {
   quotes: LiveMarketQuote[];
   isLoading: boolean;
   lastUpdated: string | null;
-  horizon: '1h' | '1D' | '1W';
-  onChangeHorizon: (h: '1h' | '1D' | '1W') => void;
+  errorMsg?: string | null;
+  horizon: PredictionHorizon;
+  onChangeHorizon: (h: PredictionHorizon) => void;
   onRefresh: () => void;
   onOpenTerminal: (symbol: string, timeframe?: string) => void;
   onAnalyzeInstrument: (symbol: string) => void;
@@ -42,11 +42,10 @@ const CATEGORY_TABS: Array<{
   label: string;
   icon: React.ReactNode;
 }> = [
-  { id: 'All', label: 'All Markets', icon: <Globe className="w-3.5 h-3.5" /> },
-  { id: 'Forex', label: 'Forex Majors & Crosses', icon: <DollarSign className="w-3.5 h-3.5" /> },
-  { id: 'Metals', label: 'Gold, Silver & Oil', icon: <Gem className="w-3.5 h-3.5" /> },
-  { id: 'Cryptocurrency', label: 'Cryptocurrency', icon: <Coins className="w-3.5 h-3.5" /> },
-  { id: 'Stocks', label: 'Stocks & Indices', icon: <BarChart2 className="w-3.5 h-3.5" /> },
+  { id: 'All', label: 'All Supported (8)', icon: <Globe className="w-3.5 h-3.5" /> },
+  { id: 'Forex', label: 'Forex (5)', icon: <DollarSign className="w-3.5 h-3.5" /> },
+  { id: 'Metals', label: 'Gold (1)', icon: <Gem className="w-3.5 h-3.5" /> },
+  { id: 'Cryptocurrency', label: 'Crypto (2)', icon: <Coins className="w-3.5 h-3.5" /> },
 ];
 
 const CATEGORY_HEADERS: Array<{
@@ -54,39 +53,16 @@ const CATEGORY_HEADERS: Array<{
   title: string;
   subtitle: string;
 }> = [
-  { id: 'Forex', title: 'Forex Majors & Crosses (FX)', subtitle: 'Global currency pairs (incl. Octa EURJPY, GBPJPY) • ECB & Interbank quotes' },
-  { id: 'Metals', title: 'Precious Metals & Crude Oil (Commodities)', subtitle: 'Live Spot Gold/Silver (XAUUSD/XAGUSD) & WTI Crude (USOIL)' },
-  { id: 'Cryptocurrency', title: 'Cryptocurrency Spot', subtitle: '24/7 Digital asset liquidity feeds' },
-  { id: 'Stocks', title: 'US Equities & Global Indices', subtitle: 'NASDAQ, NYSE & Major Index benchmarks' },
+  { id: 'Forex', title: 'Forex Majors & USD/INR (5)', subtitle: 'EUR/USD, GBP/USD, USD/JPY, AUD/USD, USD/INR' },
+  { id: 'Metals', title: 'Precious Metals (1)', subtitle: 'XAU/USD Spot Gold' },
+  { id: 'Cryptocurrency', title: 'Cryptocurrency Spot (2)', subtitle: 'BTC/USD & ETH/USD 24/7 Spot' },
 ];
-
-function resolveMarketSignal(q: LiveMarketQuote): {
-  signal: 'BUY' | 'SELL' | 'HOLD';
-  confidence: number;
-  tp1Profit: number | null;
-  bestTf: '15m' | '1h' | '1D' | '1W' | '1M';
-  rangePosition: number | null;
-} {
-  let rangePosition: number | null = null;
-  if (q.dayHigh !== null && q.dayLow !== null && q.dayHigh > q.dayLow) {
-    rangePosition = Math.max(
-      0,
-      Math.min(100, ((q.price - q.dayLow) / (q.dayHigh - q.dayLow)) * 100)
-    );
-  }
-
-  const signal: 'BUY' | 'SELL' | 'HOLD' = q.signal || 'HOLD';
-  const confidence = q.signalConfidence ?? 55;
-  const tp1Profit = signal === 'HOLD' ? null : (q.tp1ProfitPercent ?? null);
-  const bestTf: '15m' | '1h' | '1D' | '1W' | '1M' = q.bestTimeframe || '1D';
-
-  return { signal, confidence, tp1Profit, bestTf, rangePosition };
-}
 
 export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
   quotes,
   isLoading,
   lastUpdated,
+  errorMsg,
   horizon,
   onChangeHorizon,
   onRefresh,
@@ -110,16 +86,14 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
     });
   }, [quotes, selectedCategory, searchQuery]);
 
-  const stats = useMemo(() => {
-    const withPct = quotes.filter((q) => typeof q.changePercent === 'number');
-    const sorted = [...withPct].sort((a, b) => (b.changePercent ?? 0) - (a.changePercent ?? 0));
-    const topGainer = sorted[0] || null;
-    const topLoser = sorted[sorted.length - 1] || null;
-    const buySignals = quotes.filter((q) => q.signal === 'BUY').length;
-    const sellSignals = quotes.filter((q) => q.signal === 'SELL').length;
-    const holdSignals = quotes.length - buySignals - sellSignals;
-    return { topGainer, topLoser, buySignals, sellSignals, holdSignals };
-  }, [quotes]);
+  const connectedCount = useMemo(
+    () => quotes.filter((q) => q.connectionStatus === 'CONNECTED').length,
+    [quotes]
+  );
+  const staleCount = useMemo(
+    () => quotes.filter((q) => q.connectionStatus === 'STALE').length,
+    [quotes]
+  );
 
   const countsByCategory = useMemo(() => {
     const counts: Record<MarketCategoryFilter, number> = {
@@ -127,7 +101,6 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
       Forex: 0,
       Metals: 0,
       Cryptocurrency: 0,
-      Stocks: 0,
     };
     for (const q of quotes) {
       counts[q.category] = (counts[q.category] || 0) + 1;
@@ -146,6 +119,12 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
     })).filter((s) => s.items.length > 0);
   }, [selectedCategory, filteredQuotes]);
 
+  const connBadgeClass = (status: LiveMarketQuote['connectionStatus']) => {
+    if (status === 'CONNECTED') return 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60';
+    if (status === 'STALE') return 'bg-amber-950/70 text-amber-300 border-amber-700/60';
+    return 'bg-rose-950/70 text-rose-300 border-rose-800/60';
+  };
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
@@ -153,26 +132,25 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-emerald-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Real-Time Multi-Asset Market Stream • Decisive Closed-Candle Signals</span>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  connectedCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                }`}
+              />
+              <span>Live Market Monitor • Strictly 8 Verified Instruments</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-white mt-1 tracking-tight">
-              All Live Markets Overview
+              Market Connection, Spread &amp; Feed Freshness
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Candle-locked <strong>BUY</strong>, <strong>SELL</strong>, or <strong>HOLD</strong> evaluations computed on completed{' '}
-              {horizon === '1W' ? 'weekly' : horizon === '1D' ? 'daily' : '1h'} candles (no tick flip-flopping; returns HOLD when indicators conflict).
+              Predictions operate exclusively on completed 1-minute candles across{' '}
+              <strong>5m</strong>, <strong>10m</strong>, and <strong>15m</strong> horizons. Missing credentials cleanly display DATA UNAVAILABLE rather than simulated prices.
             </p>
           </div>
 
           <div className="flex flex-wrap lg:flex-nowrap items-center gap-2">
-            {/* Horizon Toggle (Long-Term 1D / 1W vs Intraday 1h) */}
             <div className="flex items-center gap-1 bg-slate-950/90 border border-slate-800 p-1 rounded-xl shrink-0">
-              {([
-                { id: '1D', label: '1D Daily' },
-                { id: '1W', label: '1W Weekly' },
-                { id: '1h', label: '1h Intraday' },
-              ] as const).map((opt) => (
+              {SUPPORTED_HORIZONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -183,7 +161,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {opt.label}
+                  {opt.id}
                 </button>
               ))}
             </div>
@@ -206,78 +184,91 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition shrink-0 whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-              <span>{isLoading ? 'Syncing...' : 'Refresh All'}</span>
+              <span>{isLoading ? 'Checking...' : 'Refresh'}</span>
             </button>
           </div>
         </div>
 
-        {/* Summary Metrics Row */}
+        {/* Connection Summary Row */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-800/80">
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-              Active Horizon
+              Selected Horizon
             </span>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-lg font-extrabold text-emerald-400 font-mono flex items-center gap-1">
-                <Award className="w-4 h-4" /> {horizon === '1W' ? '1W Macro' : horizon === '1D' ? '1D Swing' : '1h Intraday'}
+                <Award className="w-4 h-4" /> {horizon} Horizon
               </span>
-              <span className="text-[11px] text-slate-400">EMA200 + Macro</span>
+              <span className="text-[11px] text-slate-400">1m Base Bars</span>
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-              Locked {horizon} Signals Summary
+              Connected Feeds
             </span>
             <div className="flex items-baseline justify-between mt-1">
-              <span className="text-sm font-extrabold text-white font-mono">
-                {stats.buySignals} BUY / {stats.sellSignals} SELL / {stats.holdSignals} HOLD
+              <span className="text-lg font-extrabold text-white font-mono">
+                {connectedCount} / {quotes.length || 8}
               </span>
-              <span className="text-[10px] text-cyan-400">Conflict Gate</span>
+              <span className="text-[10px] text-amber-300 font-mono">
+                {staleCount > 0 ? `${staleCount} stale` : connectedCount === 8 ? 'All fresh' : 'Unavailable'}
+              </span>
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-emerald-950/20 border border-emerald-900/40">
-            <span className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold flex items-center gap-1">
-              <TrendingUp className="w-3 h-3" /> Top Gainer
+          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
+              Primary Provider
             </span>
-            {stats.topGainer ? (
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="text-sm font-bold text-white font-mono">{stats.topGainer.symbol}</span>
-                <span className="text-sm font-extrabold text-emerald-400 font-mono">
-                  {(stats.topGainer.changePercent ?? 0) >= 0 ? '+' : ''}
-                  {(stats.topGainer.changePercent ?? 0).toFixed(2)}%
-                </span>
-              </div>
-            ) : (
-              <span className="text-xs text-slate-500 mt-1 block">Loading...</span>
-            )}
+            <span className="text-sm font-bold text-cyan-300 font-mono mt-1 block truncate">
+              {quotes[0]?.source || 'Checking...'}
+            </span>
           </div>
 
-          <div className="p-3 rounded-xl bg-rose-950/20 border border-rose-900/40">
-            <span className="text-[10px] uppercase tracking-wider text-rose-400 font-semibold flex items-center gap-1">
-              <TrendingDown className="w-3 h-3" /> Top Decliner
+          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
+              Last Sync (UTC)
             </span>
-            {stats.topLoser ? (
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="text-sm font-bold text-white font-mono">{stats.topLoser.symbol}</span>
-                <span
-                  className={`text-sm font-extrabold font-mono ${
-                    (stats.topLoser.changePercent ?? 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {(stats.topLoser.changePercent ?? 0) >= 0 ? '+' : ''}
-                  {(stats.topLoser.changePercent ?? 0).toFixed(2)}%
-                </span>
-              </div>
-            ) : (
-              <span className="text-xs text-slate-500 mt-1 block">Loading...</span>
-            )}
+            <span className="text-sm font-bold text-white font-mono mt-1 block">
+              {lastUpdated ? new Date(lastUpdated).toISOString().substring(11, 19) + ' UTC' : 'Waiting...'}
+            </span>
           </div>
         </div>
       </div>
 
-      {/* Category Filter Pills + Sync Time */}
+      {/* Explicit Error or Unconfigured Warning */}
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-800 text-rose-200 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="px-3 py-1 rounded-lg bg-rose-800/50 hover:bg-rose-700/60 text-white font-bold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!errorMsg && quotes.length > 0 && connectedCount === 0 && (
+        <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-700/50 text-amber-200 text-xs flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-amber-300">Live Market Data Provider Not Configured (`DATA UNAVAILABLE`)</p>
+            <p className="text-amber-200/80 mt-0.5">
+              Set <code className="font-mono text-amber-100">RYNEX_BACKEND_URL</code> and{' '}
+              <code className="font-mono text-amber-100">TWELVEDATA_API_KEY</code> (or{' '}
+              <code className="font-mono text-amber-100">POLYGON_API_KEY</code>) on the backend to enable live quotes. Signals stay safely locked to HOLD until fresh data arrives.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Category Filter Pills */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
           {CATEGORY_TABS.map((tab) => {
@@ -309,18 +300,17 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
 
         <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono">
           <Activity className="w-3.5 h-3.5 text-emerald-400" />
-          <span>
-            Last Sync:{' '}
-            {lastUpdated ? new Date(lastUpdated).toISOString().substring(11, 19) + ' UTC' : 'Connecting...'}
-          </span>
+          <span>{lastUpdated ? `Synced ${new Date(lastUpdated).toISOString().substring(11, 19)} UTC` : 'Not synced yet'}</span>
         </div>
       </div>
 
       {/* Grouped Market Sections */}
       {sectionsToRender.length === 0 ? (
-        <div className="p-12 text-center bg-slate-900/50 border border-slate-800 rounded-2xl text-slate-400 text-sm">
-          {quotes.length === 0
-            ? 'Loading live global market feeds...'
+        <div className="p-10 text-center bg-slate-900/50 border border-slate-800 rounded-2xl text-slate-400 text-sm">
+          {isLoading
+            ? 'Loading 8 supported instruments...'
+            : quotes.length === 0
+            ? 'DATA UNAVAILABLE — market endpoint returned no instruments.'
             : `No markets matched "${searchQuery}".`}
         </div>
       ) : (
@@ -329,44 +319,29 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
             <section key={section.id} className="space-y-3">
               <div className="flex items-center justify-between px-1">
                 <div>
-                  <h2 className="text-sm font-bold text-slate-100 uppercase tracking-wider">
-                    {section.title}
-                  </h2>
+                  <h2 className="text-sm font-bold text-slate-100 uppercase tracking-wider">{section.title}</h2>
                   <p className="text-[11px] text-slate-400">{section.subtitle}</p>
                 </div>
-                <span className="text-[11px] font-mono text-slate-500">
-                  {section.items.length} Instruments
-                </span>
+                <span className="text-[11px] font-mono text-slate-500">{section.items.length} Instruments</span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
                 {section.items.map((item) => {
                   const pct = item.changePercent;
                   const isPos = pct !== null ? pct >= 0 : true;
-                  const { signal, confidence, tp1Profit, bestTf, rangePosition } = resolveMarketSignal(item);
+                  const available = item.price !== null && item.connectionStatus !== 'UNAVAILABLE';
 
                   return (
                     <div
                       key={item.symbol}
                       className="bg-slate-900/80 hover:bg-slate-900 border border-slate-800/90 hover:border-blue-500/40 rounded-2xl p-4 transition shadow-lg flex flex-col justify-between gap-3"
                     >
-                      {/* Card Top: Symbol + Status + % Pill */}
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-base font-extrabold text-white font-mono">
-                              {item.symbol}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                                item.marketState === '24/7'
-                                  ? 'bg-cyan-950/60 text-cyan-300 border-cyan-800/60'
-                                  : item.marketState === 'OPEN'
-                                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60'
-                                  : 'bg-slate-800 text-slate-400 border-slate-700'
-                              }`}
-                            >
-                              {item.marketState}
+                            <span className="text-base font-extrabold text-white font-mono">{item.symbol}</span>
+                            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${connBadgeClass(item.connectionStatus)}`}>
+                              {item.connectionStatus}
                             </span>
                           </div>
                           <p className="text-xs text-slate-400 mt-0.5">{item.label}</p>
@@ -380,101 +355,58 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
                                 : 'bg-rose-950/70 text-rose-400 border border-rose-800/50'
                             }`}
                           >
-                            {isPos ? (
-                              <ArrowUpRight className="w-3.5 h-3.5" />
-                            ) : (
-                              <ArrowDownRight className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {isPos ? '+' : ''}
-                              {pct.toFixed(2)}%
-                            </span>
+                            {isPos ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+                            <span>{isPos ? '+' : ''}{pct.toFixed(2)}%</span>
                           </div>
                         ) : (
-                          <span className="text-[11px] font-mono text-slate-500 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">
-                            SPOT
+                          <span className="text-[10px] font-mono text-slate-400 bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">
+                            {item.marketState}
                           </span>
                         )}
                       </div>
 
-                      {/* Middle: Live Price & Committed BUY/SELL Call */}
-                      <div className="flex items-end justify-between gap-2">
-                        <div>
-                          <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
-                            Live Price
-                          </span>
-                          <div className="text-2xl font-black font-mono text-white tracking-tight">
-                            {formatMarketPrice(item.price, item.decimals, item.unitPrefix)}
-                          </div>
-                        </div>
-
-                        <div className="text-right space-y-0.5">
-                          <span className="text-[10px] text-slate-400 block">
-                            {horizon} Setup ({confidence}%)
-                          </span>
-                          <div className="flex items-center justify-end gap-1.5">
-                            {tp1Profit !== null && (
-                              <span className="text-[10px] font-mono text-emerald-400">
-                                TP +{tp1Profit}%
-                              </span>
-                            )}
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-black tracking-wide ${
-                                signal === 'BUY'
-                                  ? 'bg-emerald-500 text-slate-950'
-                                  : signal === 'SELL'
-                                  ? 'bg-rose-500 text-white'
-                                  : 'bg-slate-600 text-slate-100'
-                              }`}
-                            >
-                              <Zap className="w-3 h-3" />
-                              {signal}
-                            </span>
-                          </div>
+                      <div>
+                        <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                          Live Market Price
+                        </span>
+                        <div className={`font-black font-mono tracking-tight mt-0.5 ${available ? 'text-2xl text-white' : 'text-sm text-amber-300'}`}>
+                          {available
+                            ? formatMarketPrice(item.price, item.decimals, item.unitPrefix)
+                            : 'DATA UNAVAILABLE'}
                         </div>
                       </div>
 
-                      {/* Intraday Range Bar */}
-                      {item.dayLow !== null && item.dayHigh !== null && rangePosition !== null ? (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                            <span>L: {formatMarketPrice(item.dayLow, item.decimals, item.unitPrefix)}</span>
-                            <span className="text-slate-500">Day Range</span>
-                            <span>H: {formatMarketPrice(item.dayHigh, item.decimals, item.unitPrefix)}</span>
-                          </div>
-                          <div className="h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800 relative">
-                            <div
-                              className={`h-full rounded-full ${
-                                isPos ? 'bg-emerald-500/70' : 'bg-rose-500/70'
-                              }`}
-                              style={{ width: `${rangePosition}%` }}
-                            />
-                          </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono bg-slate-950/70 p-2 rounded-xl border border-slate-800/80">
+                        <div>
+                          <span className="text-slate-500 block text-[10px]">Spread</span>
+                          <span className="text-slate-200">
+                            {item.spreadPips !== null ? `${item.spreadPips} pips` : 'N/A'}
+                          </span>
                         </div>
-                      ) : (
-                        <div className="text-[10px] font-mono text-slate-500 flex items-center justify-between py-1">
-                          <span>Source: {item.source}</span>
-                          <span>{item.sessionNote}</span>
+                        <div className="text-right">
+                          <span className="text-slate-500 block text-[10px]">Freshness</span>
+                          <span className={item.isStale ? 'text-amber-300' : 'text-emerald-300'}>
+                            {item.dataAgeSeconds !== null ? `${item.dataAgeSeconds}s` : 'No Feed'}
+                          </span>
                         </div>
-                      )}
+                      </div>
 
-                      {/* Quick Actions */}
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/70">
+                      <div className="flex items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => onOpenTerminal(item.symbol, bestTf)}
-                          className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-950 hover:bg-blue-600/20 text-slate-200 hover:text-blue-300 border border-slate-800 hover:border-blue-500/40 text-xs font-semibold transition"
+                          onClick={() => onOpenTerminal(item.symbol, horizon)}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 text-xs font-bold transition"
                         >
-                          <CandlestickChart className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>{bestTf} Chart</span>
+                          <CandlestickChart className="w-3.5 h-3.5" />
+                          <span>{horizon} Signal</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onAnalyzeInstrument(item.symbol)}
-                          className="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-slate-950 hover:bg-indigo-600/20 text-slate-200 hover:text-indigo-300 border border-slate-800 hover:border-indigo-500/40 text-xs font-semibold transition"
+                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition flex items-center gap-1"
+                          title="Open AI Vision Analyzer"
                         >
-                          <Eye className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>AI Analyze</span>
+                          <Eye className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -485,14 +417,6 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
           ))}
         </div>
       )}
-
-      {/* Transparency Disclaimer */}
-      <div className="p-3.5 rounded-xl bg-slate-900/50 border border-slate-800/80 flex items-center gap-2.5 text-[11px] text-slate-400">
-        <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
-        <span>
-          Signals evaluate closed 1h EMA(20/50), MACD, and RSI structure rather than reacting to the last single tick. For maximum profit-to-risk and accuracy, trade on <strong>15m</strong> or <strong>1h</strong> timeframes inside Live Terminal.
-        </span>
-      </div>
     </div>
   );
 };

@@ -137,16 +137,14 @@ function buildQuantitativeReply(params: {
 
     const lines = ranked.map((q) => {
       const priceStr = formatMarketPrice(q.price, q.decimals, q.unitPrefix);
-      return `• **${q.symbol}** (${priceStr}) — **${q.signal || 'HOLD'}** | Alignment: **${q.signalConfidence ?? 55}%**${
-        q.tp1ProfitPercent ? ` | Est. Target: **+${q.tp1ProfitPercent}%**` : ' | Conflicting Indicators'
-      }`;
+      return `• **${q.symbol}** (${priceStr}) — **${q.signal || 'HOLD'}** | Est. Confidence: **${q.signalConfidence ?? 50}%**`;
     });
 
     return [
-      `**Top Locked Setups Across All 19 Live Markets (Completed 1h Candles):**`,
+      `**Market Status Across All 8 Supported Instruments (1m Base Candles):**`,
       ...lines,
       '',
-      `**Risk Discipline:** Setups with conflicting indicators strictly output **HOLD** instead of forcing an entry. Signals stay locked until candle close.`,
+      `**Risk Discipline:** Conflicting or unconfigured feeds strictly output **HOLD** instead of forcing an entry.`,
       `*Predictions are never guaranteed; always enforce your Stop Loss.*`,
     ].join('\n');
   }

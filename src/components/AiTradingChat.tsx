@@ -41,13 +41,13 @@ interface AiTradingChatProps {
 }
 
 const QUICK_PROMPTS = [
-  'Best setup across all markets?',
-  'Long-term 1W outlook for XAU/USD',
-  '1D prediction for BTC/USD',
-  '1M monthly outlook for NVDA',
+  'EUR/USD 5m signal status?',
+  'Explain 10m outlook for XAU/USD',
+  'USD/INR current status & risk check',
+  '15m BTC/USD & ETH/USD momentum',
 ];
 
-const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M'] as const;
+const CHAT_TIMEFRAMES = ['5m', '10m', '15m'] as const;
 
 function renderFormattedLine(line: string, idx: number) {
   if (!line.trim()) return <div key={idx} className="h-1.5" />;
@@ -314,12 +314,12 @@ export const AiTradingChat: React.FC<AiTradingChatProps> = memo(function AiTradi
                     className={`px-2 py-0.5 rounded-md font-mono font-bold transition flex items-center gap-1 ${
                       active
                         ? 'bg-blue-600 text-white'
-                        : tf === '1m'
+                        : tf === '5m'
                         ? 'bg-cyan-950/50 text-cyan-300 border border-cyan-800/40 hover:bg-cyan-900/50'
                         : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
                     }`}
                   >
-                    {tf === '1m' && <Zap className="w-2.5 h-2.5" />}
+                    {tf === '5m' && <Zap className="w-2.5 h-2.5" />}
                     {tf}
                   </button>
                 );
@@ -374,7 +374,7 @@ export const AiTradingChat: React.FC<AiTradingChatProps> = memo(function AiTradi
                         >
                           <CandlestickChart className="w-3 h-3 shrink-0" />
                           <span>
-                            Open {msg.detectedSymbol} ({msg.detectedTimeframe || '15m'})
+                            Open {msg.detectedSymbol} ({msg.detectedTimeframe || '5m'})
                           </span>
                         </button>
                       </div>
