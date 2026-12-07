@@ -519,18 +519,15 @@ export function inferMacroTrendFromBars(rawBars: OhlcBar[]): MarketTrendLabel {
   const ema50 = calcEMA(closes, 50);
   const ema200 = closes.length >= 200 ? calcEMA(closes, 200) : null;
   const last = closes.length - 1;
-  const slope = calcNormalizedSlope(closes, 20);
 
   const bullMacro =
     closes[last] > ema50[last] &&
     ema21[last] > ema50[last] &&
-    (ema200 === null || closes[last] >= ema200[last] * 0.995) &&
-    slope > 0;
+    (ema200 === null || closes[last] >= ema200[last] * 0.99);
   const bearMacro =
     closes[last] < ema50[last] &&
     ema21[last] < ema50[last] &&
-    (ema200 === null || closes[last] <= ema200[last] * 1.005) &&
-    slope < 0;
+    (ema200 === null || closes[last] <= ema200[last] * 1.01);
 
   if (bullMacro) return 'Bullish';
   if (bearMacro) return 'Bearish';
@@ -705,12 +702,18 @@ export function buildLockedPredictionFromBars(
   } else if (l2 < l1 && h2 <= h1 && ema21 < ema50) {
     marketTrend = 'Bearish';
     priceActionDesc = 'Lower Highs (LH) & Lower Lows (LL) pressured below EMA 21/50';
-  } else if (ema9 > ema21 && ema21 > ema50 && lastClose > ema50 && regSlope > 0) {
+  } else if (ema9 > ema21 && ema21 > ema50 && lastClose > ema50) {
     marketTrend = 'Bullish';
-    priceActionDesc = 'Positive regression slope above ascending EMA 9/21/50 ribbon';
-  } else if (ema9 < ema21 && ema21 < ema50 && lastClose < ema50 && regSlope < 0) {
+    priceActionDesc = 'Price trading above aligned ascending EMA 9/21/50 stack';
+  } else if (ema9 < ema21 && ema21 < ema50 && lastClose < ema50) {
     marketTrend = 'Bearish';
-    priceActionDesc = 'Negative regression slope below descending EMA 9/21/50 ribbon';
+    priceActionDesc = 'Price trading below aligned descending EMA 9/21/50 stack';
+  } else if (ema21 > ema50 && lastClose > ema21 && regSlope > 0) {
+    marketTrend = 'Bullish';
+    priceActionDesc = 'Upward trend progression above EMA 21 & EMA 50';
+  } else if (ema21 < ema50 && lastClose < ema21 && regSlope < 0) {
+    marketTrend = 'Bearish';
+    priceActionDesc = 'Downward trend progression below EMA 21 & EMA 50';
   }
 
   const macroTrend: MarketTrendLabel = macroTrendAnchor || marketTrend;
@@ -770,25 +773,25 @@ export function buildLockedPredictionFromBars(
     conflicts.push('MACD histogram lacks clean directional momentum');
   }
 
-  // 3. RSI (14) Regime & Overextension Protection (14 pts)
-  if (rsi14 > 53 && rsi14 < 73) {
+  // 3. RSI (14) Regime & Exhaustion Check (14 pts)
+  if (rsi14 >= 52 && rsi14 <= 74) {
     bullPts += 14;
-  } else if (rsi14 >= 73) {
-    conflicts.push(`RSI (${rsi14.toFixed(1)}) is overbought — exhaustion pullback risk`);
-    bearPts += 6;
-  } else if (rsi14 < 47 && rsi14 > 27) {
-    bearPts += 14;
-  } else if (rsi14 <= 27) {
-    conflicts.push(`RSI (${rsi14.toFixed(1)}) is oversold — relief bounce risk`);
+  } else if (rsi14 > 74) {
+    conflicts.push(`RSI (${rsi14.toFixed(1)}) is extremely overbought (>74) — pullback caution`);
     bullPts += 6;
+  } else if (rsi14 <= 48 && rsi14 >= 24) {
+    bearPts += 14;
+  } else if (rsi14 < 24) {
+    conflicts.push(`RSI (${rsi14.toFixed(1)}) is extremely oversold (<24) — bounce caution`);
+    bearPts += 6;
   } else {
-    conflicts.push(`RSI (${rsi14.toFixed(1)}) sits in 47–53 neutral equilibrium`);
+    conflicts.push(`RSI (${rsi14.toFixed(1)}) sits in 48–52 neutral midline`);
   }
 
-  // 4. Price Action & Regression Slope (18 pts)
-  if (marketTrend === 'Bullish' && regSlope > 0) bullPts += 18;
-  else if (marketTrend === 'Bearish' && regSlope < 0) bearPts += 18;
-  else conflicts.push('Price structure or regression slope is Sideways/mixed');
+  // 4. Price Action & Structure (18 pts)
+  if (marketTrend === 'Bullish') bullPts += 18;
+  else if (marketTrend === 'Bearish') bearPts += 18;
+  else conflicts.push('Price action is Sideways without clear HH/HL or LH/LL break');
 
   // 5. Higher-Timeframe Macro Trend Confirmation (15 pts)
   if (macroTrend === 'Bullish') bullPts += 15;
@@ -836,7 +839,7 @@ export function buildLockedPredictionFromBars(
   const rrRatioNum = window.horizonType === 'Long-Term' ? 2.6 : 2.4;
   const stopDist = Math.max(atr14 * atrStopMult, entryNumeric * 0.0018);
 
-  // S/R Runway Clearance Check (don't BUY right under resistance or SELL right on support)
+  // Stop Loss & Target Sizing anchored cleanly to Swing S/R + ATR
   let boundedRiskForBuy = stopDist;
   let boundedRiskForSell = stopDist;
   if (support1 < entryNumeric) {
@@ -846,31 +849,16 @@ export function buildLockedPredictionFromBars(
     boundedRiskForSell = Math.min(Math.max((resistance1 + atr14 * 0.3) - entryNumeric, atr14 * 1.2), atr14 * 2.5);
   }
 
-  const overheadClearance = resistance2 > entryNumeric ? resistance2 - entryNumeric : atr14 * 4;
-  const floorClearance = support2 < entryNumeric ? entryNumeric - support2 : atr14 * 4;
-  const poorRunway =
-    (dominantIsBull && overheadClearance < boundedRiskForBuy * 1.15) ||
-    (!dominantIsBull && floorClearance < boundedRiskForSell * 1.15);
-
-  if (poorRunway) {
-    conflicts.push(
-      dominantIsBull
-        ? `Insufficient runway below Resistance (${fmt(resistance2)}) — wait for clean breakout`
-        : `Insufficient runway above Support (${fmt(support2)}) — wait for clean breakdown`
-    );
-  }
-
   let recommendation: SignalDecision = 'HOLD';
-  const confidenceScore = Math.max(30, Math.min(94, Math.round(rawAlignmentScore - conflicts.length * 5)));
+  const confidenceScore = Math.max(30, Math.min(94, Math.round(rawAlignmentScore - conflicts.length * 4)));
 
   const shouldHold =
     marketTrend === 'Sideways' ||
-    netSpread < 26 ||
+    netSpread < 24 ||
     trendVsMacdConflict ||
     counterMacroConflict ||
     counterEma200Conflict ||
-    poorRunway ||
-    confidenceScore < 64;
+    confidenceScore < 60;
 
   if (!shouldHold) {
     recommendation = dominantIsBull ? 'BUY' : 'SELL';
