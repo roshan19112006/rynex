@@ -50,7 +50,7 @@ interface LiveTerminalProps {
 const CATEGORY_FILTER_OPTIONS: Array<{ id: MarketCategoryFilter; label: string }> = [
   { id: 'All', label: 'All Markets' },
   { id: 'Forex', label: 'Forex' },
-  { id: 'Metals', label: 'Gold & Silver' },
+  { id: 'Metals', label: 'Gold, Silver & Oil' },
   { id: 'Cryptocurrency', label: 'Crypto' },
   { id: 'Stocks', label: 'Stocks & Indices' },
 ];

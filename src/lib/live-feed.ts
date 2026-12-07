@@ -172,9 +172,9 @@ export async function fetchQuoteForSpec(
       ? fetchGoldApiSpot('XAG')
       : Promise.resolve(null);
 
-  const [yahooData, metalSpot] = await Promise.all([yahooPromise, metalSpotPromise]);
-  const yahooMeta = yahooData?.meta;
-  const bars = yahooData?.bars || [];
+  const [yahooResult, metalSpot] = await Promise.all([yahooPromise, metalSpotPromise]);
+  const yahooMeta = yahooResult?.meta;
+  let bars = yahooResult?.bars || [];
 
   let price: number | null = null;
   let previousClose: number | null = null;
@@ -193,13 +193,22 @@ export async function fetchQuoteForSpec(
     dayLow = typeof yahooMeta.regularMarketDayLow === 'number' ? yahooMeta.regularMarketDayLow : null;
   }
 
-  // Prefer live spot gold/silver while keeping range & prevClose aligned on spot basis
+  // Prefer live spot gold/silver while keeping range, prevClose & bars aligned on Spot basis
   if (metalSpot !== null) {
     if (price !== null) {
       const basisOffset = metalSpot - price;
       if (previousClose !== null) previousClose += basisOffset;
       if (dayHigh !== null) dayHigh += basisOffset;
       if (dayLow !== null) dayLow += basisOffset;
+      if (Math.abs(basisOffset / metalSpot) < 0.05) {
+        bars = bars.map((b) => ({
+          ...b,
+          open: b.open + basisOffset,
+          high: b.high + basisOffset,
+          low: b.low + basisOffset,
+          close: b.close + basisOffset,
+        }));
+      }
     }
     price = metalSpot;
     source = 'Spot Bullion Feed + COMEX';

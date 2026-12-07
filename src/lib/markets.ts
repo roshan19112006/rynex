@@ -175,8 +175,32 @@ export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [
     fallbackPrice: 1.4257,
     sessionNote: '24/5 FX',
   },
+  {
+    symbol: 'EUR/JPY',
+    label: 'Euro / Japanese Yen',
+    category: 'Forex',
+    market: 'Forex',
+    tvSymbol: 'FX:EURJPY',
+    yahooSymbol: 'EURJPY=X',
+    decimals: 3,
+    unitPrefix: '',
+    fallbackPrice: 174.25,
+    sessionNote: '24/5 FX',
+  },
+  {
+    symbol: 'GBP/JPY',
+    label: 'British Pound / Japanese Yen',
+    category: 'Forex',
+    market: 'Forex',
+    tvSymbol: 'FX:GBPJPY',
+    yahooSymbol: 'GBPJPY=X',
+    decimals: 3,
+    unitPrefix: '',
+    fallbackPrice: 208.88,
+    sessionNote: '24/5 FX',
+  },
 
-  // Gold & Silver (Metals)
+  // Gold, Silver & Oil (Commodities / Metals)
   {
     symbol: 'XAU/USD',
     label: 'Gold Spot / US Dollar',
@@ -187,7 +211,7 @@ export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [
     decimals: 2,
     unitPrefix: '$',
     fallbackPrice: 3600.0,
-    sessionNote: 'COMEX / Spot',
+    sessionNote: 'Spot Bullion',
   },
   {
     symbol: 'XAG/USD',
@@ -199,7 +223,19 @@ export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [
     decimals: 2,
     unitPrefix: '$',
     fallbackPrice: 43.32,
-    sessionNote: 'COMEX / Spot',
+    sessionNote: 'Spot Bullion',
+  },
+  {
+    symbol: 'USOIL',
+    label: 'WTI Crude Oil (USOIL)',
+    category: 'Metals',
+    market: 'Gold',
+    tvSymbol: 'TVC:USOIL',
+    yahooSymbol: 'CL=F',
+    decimals: 2,
+    unitPrefix: '$',
+    fallbackPrice: 84.69,
+    sessionNote: 'WTI Energy',
   },
 
   // Stocks & Indices
@@ -253,7 +289,7 @@ export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [
   },
   {
     symbol: 'SPX500',
-    label: 'S&P 500 Index',
+    label: 'S&P 500 Index (US500)',
     category: 'Stocks',
     market: 'Stocks',
     tvSymbol: 'SP:SPX',
@@ -265,15 +301,27 @@ export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [
   },
   {
     symbol: 'NAS100',
-    label: 'NASDAQ Composite',
+    label: 'NASDAQ 100 Index (US100)',
     category: 'Stocks',
     market: 'Stocks',
-    tvSymbol: 'NASDAQ:IXIC',
-    yahooSymbol: '^IXIC',
+    tvSymbol: 'NASDAQ:NDX',
+    yahooSymbol: '^NDX',
     decimals: 2,
     unitPrefix: '',
-    fallbackPrice: 24743.77,
-    sessionNote: 'US Index',
+    fallbackPrice: 26895.0,
+    sessionNote: 'US100 Index',
+  },
+  {
+    symbol: 'US30',
+    label: 'Dow Jones 30 Index (DJ30)',
+    category: 'Stocks',
+    market: 'Stocks',
+    tvSymbol: 'DJ:DJI',
+    yahooSymbol: '^DJI',
+    decimals: 2,
+    unitPrefix: '',
+    fallbackPrice: 50760.0,
+    sessionNote: 'US30 Index',
   },
 ];
 
@@ -286,7 +334,11 @@ export function findInstrumentSpec(symbolOrAlias: string): MarketInstrumentSpec 
       itemClean.replace('/', '') === clean.replace('/', '') ||
       item.yahooSymbol.toUpperCase() === clean ||
       (clean.includes('GOLD') && item.symbol === 'XAU/USD') ||
-      (clean.includes('SILVER') && item.symbol === 'XAG/USD')
+      (clean.includes('SILVER') && item.symbol === 'XAG/USD') ||
+      ((clean === 'WTI' || clean === 'OIL' || clean === 'USOIL') && item.symbol === 'USOIL') ||
+      ((clean === 'DJ30' || clean === 'US30' || clean === 'DOW') && item.symbol === 'US30') ||
+      ((clean === 'US100' || clean === 'NDX' || clean === 'NAS100') && item.symbol === 'NAS100') ||
+      ((clean === 'US500' || clean === 'SP500' || clean === 'SPX500') && item.symbol === 'SPX500')
     );
   });
 }

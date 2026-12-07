@@ -43,8 +43,8 @@ const CATEGORY_TABS: Array<{
   icon: React.ReactNode;
 }> = [
   { id: 'All', label: 'All Markets', icon: <Globe className="w-3.5 h-3.5" /> },
-  { id: 'Forex', label: 'Forex Majors', icon: <DollarSign className="w-3.5 h-3.5" /> },
-  { id: 'Metals', label: 'Gold & Silver', icon: <Gem className="w-3.5 h-3.5" /> },
+  { id: 'Forex', label: 'Forex Majors & Crosses', icon: <DollarSign className="w-3.5 h-3.5" /> },
+  { id: 'Metals', label: 'Gold, Silver & Oil', icon: <Gem className="w-3.5 h-3.5" /> },
   { id: 'Cryptocurrency', label: 'Cryptocurrency', icon: <Coins className="w-3.5 h-3.5" /> },
   { id: 'Stocks', label: 'Stocks & Indices', icon: <BarChart2 className="w-3.5 h-3.5" /> },
 ];
@@ -54,8 +54,8 @@ const CATEGORY_HEADERS: Array<{
   title: string;
   subtitle: string;
 }> = [
-  { id: 'Forex', title: 'Forex Majors (FX)', subtitle: 'Global currency pairs • ECB & Interbank quotes' },
-  { id: 'Metals', title: 'Precious Metals (Gold & Silver)', subtitle: 'Live Spot Bullion & COMEX futures' },
+  { id: 'Forex', title: 'Forex Majors & Crosses (FX)', subtitle: 'Global currency pairs (incl. Octa EURJPY, GBPJPY) • ECB & Interbank quotes' },
+  { id: 'Metals', title: 'Precious Metals & Crude Oil (Commodities)', subtitle: 'Live Spot Gold/Silver (XAUUSD/XAGUSD) & WTI Crude (USOIL)' },
   { id: 'Cryptocurrency', title: 'Cryptocurrency Spot', subtitle: '24/7 Digital asset liquidity feeds' },
   { id: 'Stocks', title: 'US Equities & Global Indices', subtitle: 'NASDAQ, NYSE & Major Index benchmarks' },
 ];

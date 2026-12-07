@@ -13,7 +13,7 @@ import {
 } from './technical-engine';
 import { supabase, isSupabaseConfigured } from './supabase';
 
-const STORE_FILE = path.join(os.tmpdir(), 'rynex_locked_signals_v2.json');
+const STORE_FILE = path.join(os.tmpdir(), 'rynex_locked_signals_v3.json');
 
 interface PersistedLockStore {
   byKey: Record<string, LockedSignalPrediction>;
@@ -212,15 +212,35 @@ export async function getOrCreateLockedSignal(
           : fetchYahooCandles(spec.yahooSymbol, macroTf),
       ]);
 
+      // Align Spot Metals (XAU/USD, XAG/USD) COMEX futures bars onto Spot basis (Octa-compatible pricing)
+      let alignedBars = candleData.bars;
+      if (
+        (spec.symbol === 'XAU/USD' || spec.symbol === 'XAG/USD') &&
+        livePriceNow !== null &&
+        candleData.livePrice !== null &&
+        candleData.livePrice > 0
+      ) {
+        const basis = livePriceNow - candleData.livePrice;
+        if (Math.abs(basis / livePriceNow) < 0.05) {
+          alignedBars = candleData.bars.map((b) => ({
+            ...b,
+            open: b.open + basis,
+            high: b.high + basis,
+            low: b.low + basis,
+            close: b.close + basis,
+          }));
+        }
+      }
+
       const macroTrendAnchor = macroData
         ? inferMacroTrendFromBars(macroData.bars)
-        : inferMacroTrendFromBars(candleData.bars);
+        : inferMacroTrendFromBars(alignedBars);
 
       const refPrice = livePriceNow ?? candleData.livePrice;
       const generated = buildLockedPredictionFromBars(
         spec,
         window,
-        candleData.bars,
+        alignedBars,
         refPrice,
         liveSourceLabel,
         macroTrendAnchor

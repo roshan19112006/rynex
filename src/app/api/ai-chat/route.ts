@@ -48,14 +48,18 @@ function detectInstrumentInText(text: string, fallbackSymbol?: string): MarketIn
     [/\b(aud\/?usd|aussie)\b/i, 'AUD/USD'],
     [/\b(usd\/?chf|swiss|franc)\b/i, 'USD/CHF'],
     [/\b(usd\/?cad|loonie)\b/i, 'USD/CAD'],
-    [/\b(xau\/?usd|xau|gold)\b/i, 'XAU/USD'],
-    [/\b(xag\/?usd|xag|silver)\b/i, 'XAG/USD'],
+    [/\b(eur\/?jpy|eurjpy)\b/i, 'EUR/JPY'],
+    [/\b(gbp\/?jpy|gbpjpy)\b/i, 'GBP/JPY'],
+    [/\b(xau\/?usd|xauusd|xau|gold)\b/i, 'XAU/USD'],
+    [/\b(xag\/?usd|xagusd|xag|silver)\b/i, 'XAG/USD'],
+    [/\b(usoil|wti|crude|oil)\b/i, 'USOIL'],
     [/\b(nvda|nvidia)\b/i, 'NVDA'],
     [/\b(aapl|apple)\b/i, 'AAPL'],
     [/\b(tsla|tesla)\b/i, 'TSLA'],
     [/\b(msft|microsoft)\b/i, 'MSFT'],
-    [/\b(spx|s&p|sp500|spx500)\b/i, 'SPX500'],
-    [/\b(nas100|nasdaq|ixic|ndx)\b/i, 'NAS100'],
+    [/\b(spx|s&p|sp500|spx500|us500)\b/i, 'SPX500'],
+    [/\b(nas100|us100|nasdaq|ixic|ndx)\b/i, 'NAS100'],
+    [/\b(us30|dj30|dow)\b/i, 'US30'],
   ];
 
   for (const [pattern, symbol] of aliases) {
