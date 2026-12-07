@@ -73,16 +73,19 @@ function detectInstrumentInText(text: string, fallbackSymbol?: string): MarketIn
   return MARKET_INSTRUMENTS[0];
 }
 
-function detectTimeframeInText(text: string, fallbackTf = '1h'): string {
+function detectTimeframeInText(text: string, fallbackTf = '1D'): string {
+  // Check exact case-sensitive 1M before case-insensitive checks so '1M' (month) !== '1m' (minute)
+  if (/\b1M\b/.test(text) || /\b(1\s?mo|1\s?month|monthly|long\s?term)\b/i.test(text)) return '1M';
+  if (/\b(1\s?w|1\s?wk|1\s?week|weekly)\b/i.test(text)) return '1W';
   const lower = text.toLowerCase();
-  if (/\b(1\s?m|1\s?min|1\s?minute)\b/.test(lower)) return '1m';
-  if (/\b(5\s?m|5\s?min|5\s?minutes)\b/.test(lower)) return '5m';
-  if (/\b(15\s?m|15\s?min|15\s?minutes)\b/.test(lower)) return '15m';
-  if (/\b(30\s?m|30\s?min|30\s?minutes)\b/.test(lower)) return '30m';
-  if (/\b(1\s?h|1\s?hr|1\s?hour)\b/.test(lower)) return '1h';
-  if (/\b(4\s?h|4\s?hr|4\s?hours)\b/.test(lower)) return '4h';
   if (/\b(1\s?d|daily|1\s?day)\b/.test(lower)) return '1D';
-  return fallbackTf || '1h';
+  if (/\b(4\s?h|4\s?hr|4\s?hours)\b/.test(lower)) return '4h';
+  if (/\b(1\s?h|1\s?hr|1\s?hour)\b/.test(lower)) return '1h';
+  if (/\b(30\s?m|30\s?min|30\s?minutes)\b/.test(lower)) return '30m';
+  if (/\b(15\s?m|15\s?min|15\s?minutes)\b/.test(lower)) return '15m';
+  if (/\b(5\s?m|5\s?min|5\s?minutes)\b/.test(lower)) return '5m';
+  if (/\b(1\s?min|1\s?minute)\b/.test(lower) || /\b1m\b/.test(text)) return '1m';
+  return fallbackTf || '1D';
 }
 
 function buildQuantitativeReply(params: {
@@ -150,13 +153,14 @@ function buildQuantitativeReply(params: {
       : locked.entryPrice;
 
   const warningBlock = divergence.hasWarning && divergence.message ? [`⚠️ **${divergence.message}**`, ''] : [];
-  const startUtc = locked.startTime.substring(11, 16) + ' UTC';
-  const expiryUtc = locked.expiryTime.substring(11, 16) + ' UTC';
+  const isLong = locked.horizonType === 'Long-Term' || locked.timeframe === '1D' || locked.timeframe === '1W' || locked.timeframe === '1M';
+  const startUtc = isLong ? locked.startTime.slice(0, 10) : locked.startTime.substring(11, 16) + ' UTC';
+  const expiryUtc = isLong ? locked.expiryTime.slice(0, 10) : locked.expiryTime.substring(11, 16) + ' UTC';
 
   return [
     `**${spec.symbol} (${locked.timeframeLabel}) — Locked Signal:** **${locked.recommendation}**`,
     ...warningBlock,
-    `• **Status:** LOCKED (${startUtc} → ${expiryUtc}) • **Trend:** ${locked.marketTrend}`,
+    `• **Status:** LOCKED (${startUtc} → ${expiryUtc}) • **Trend:** ${locked.marketTrend} *(Macro: ${locked.macroTrend})*`,
     `• **Live Price:** \`${priceDisplay}\` | **Locked Entry:** \`${locked.entryPrice}\``,
     `• **Target Price:** \`${locked.targetPrice}\`${locked.tp2Numeric ? ` | TP2: \`${locked.targetPrice2}\`` : ''}`,
     `• **Stop Loss:** \`${locked.stopLoss}\` | **Risk/Reward:** \`${locked.riskToReward}\``,

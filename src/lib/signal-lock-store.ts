@@ -7,6 +7,7 @@ import {
   LiveDivergenceAlert,
   getCandleWindow,
   fetchYahooCandles,
+  inferMacroTrendFromBars,
   buildLockedPredictionFromBars,
   evaluateLiveDivergence,
 } from './technical-engine';
@@ -195,14 +196,34 @@ export async function getOrCreateLockedSignal(
 
   if (!pending) {
     pending = (async () => {
-      const candleData = await fetchYahooCandles(spec.yahooSymbol, window.timeframe);
+      const macroTf =
+        window.timeframe === '1M'
+          ? '1M'
+          : window.timeframe === '1W'
+          ? '1M'
+          : window.timeframe === '1D'
+          ? '1W'
+          : '1D';
+
+      const [candleData, macroData] = await Promise.all([
+        fetchYahooCandles(spec.yahooSymbol, window.timeframe),
+        macroTf === window.timeframe
+          ? Promise.resolve(null)
+          : fetchYahooCandles(spec.yahooSymbol, macroTf),
+      ]);
+
+      const macroTrendAnchor = macroData
+        ? inferMacroTrendFromBars(macroData.bars)
+        : inferMacroTrendFromBars(candleData.bars);
+
       const refPrice = livePriceNow ?? candleData.livePrice;
       const generated = buildLockedPredictionFromBars(
         spec,
         window,
         candleData.bars,
         refPrice,
-        liveSourceLabel
+        liveSourceLabel,
+        macroTrendAnchor
       );
 
       store.byKey[window.lockKey] = generated;

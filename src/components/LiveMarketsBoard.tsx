@@ -30,6 +30,8 @@ interface LiveMarketsBoardProps {
   quotes: LiveMarketQuote[];
   isLoading: boolean;
   lastUpdated: string | null;
+  horizon: '1h' | '1D' | '1W';
+  onChangeHorizon: (h: '1h' | '1D' | '1W') => void;
   onRefresh: () => void;
   onOpenTerminal: (symbol: string, timeframe?: string) => void;
   onAnalyzeInstrument: (symbol: string) => void;
@@ -62,7 +64,7 @@ function resolveMarketSignal(q: LiveMarketQuote): {
   signal: 'BUY' | 'SELL' | 'HOLD';
   confidence: number;
   tp1Profit: number | null;
-  bestTf: '15m' | '1h';
+  bestTf: '15m' | '1h' | '1D' | '1W' | '1M';
   rangePosition: number | null;
 } {
   let rangePosition: number | null = null;
@@ -76,7 +78,7 @@ function resolveMarketSignal(q: LiveMarketQuote): {
   const signal: 'BUY' | 'SELL' | 'HOLD' = q.signal || 'HOLD';
   const confidence = q.signalConfidence ?? 55;
   const tp1Profit = signal === 'HOLD' ? null : (q.tp1ProfitPercent ?? null);
-  const bestTf: '15m' | '1h' = q.bestTimeframe || '1h';
+  const bestTf: '15m' | '1h' | '1D' | '1W' | '1M' = q.bestTimeframe || '1D';
 
   return { signal, confidence, tp1Profit, bestTf, rangePosition };
 }
@@ -85,6 +87,8 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
   quotes,
   isLoading,
   lastUpdated,
+  horizon,
+  onChangeHorizon,
   onRefresh,
   onOpenTerminal,
   onAnalyzeInstrument,
@@ -161,6 +165,28 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {/* Horizon Toggle (Long-Term 1D / 1W vs Intraday 1h) */}
+            <div className="flex items-center gap-1 bg-slate-950/90 border border-slate-800 p-1 rounded-xl">
+              {([
+                { id: '1D', label: '1D Daily' },
+                { id: '1W', label: '1W Weekly' },
+                { id: '1h', label: '1h Intraday' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeHorizon(opt.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                    horizon === opt.id
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -168,7 +194,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter symbol (EUR, XAU, BTC)..."
-                className="bg-slate-950/90 border border-slate-800 focus:border-blue-500 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none w-56"
+                className="bg-slate-950/90 border border-slate-800 focus:border-blue-500 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none w-48"
               />
             </div>
 
@@ -188,19 +214,19 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-800/80">
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-              Best Calculation Timeframes
+              Active Horizon
             </span>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-lg font-extrabold text-emerald-400 font-mono flex items-center gap-1">
-                <Award className="w-4 h-4" /> 15m / 1h
+                <Award className="w-4 h-4" /> {horizon === '1W' ? '1W Macro' : horizon === '1D' ? '1D Swing' : '1h Intraday'}
               </span>
-              <span className="text-[11px] text-slate-400">Highest Accuracy &amp; R:R</span>
+              <span className="text-[11px] text-slate-400">EMA200 + Macro</span>
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-              Locked 1h Signals Summary
+              Locked {horizon} Signals Summary
             </span>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-sm font-extrabold text-white font-mono">
@@ -383,7 +409,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
 
                         <div className="text-right space-y-0.5">
                           <span className="text-[10px] text-slate-400 block">
-                            1h Setup ({confidence}%)
+                            {horizon} Setup ({confidence}%)
                           </span>
                           <div className="flex items-center justify-end gap-1.5">
                             {tp1Profit !== null && (

@@ -17,6 +17,7 @@ export interface TimeframeWindow {
   timeframe: string;
   timeframeLabel: string;
   horizonDescription: string;
+  horizonType: 'Intraday' | 'Long-Term';
   durationMs: number;
   startTime: string;
   expiryTime: string;
@@ -31,8 +32,10 @@ export interface LockedSignalPrediction {
   timeframe: string;
   timeframeLabel: string;
   horizonDescription: string;
+  horizonType: 'Intraday' | 'Long-Term';
   recommendation: SignalDecision;
   marketTrend: MarketTrendLabel;
+  macroTrend: MarketTrendLabel;
   entryPrice: string;
   entryNumeric: number;
   targetPrice: string;
@@ -99,9 +102,10 @@ export interface LiveDivergenceAlert {
 }
 
 export interface TimeframeMetaSpec {
-  id: '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D';
+  id: '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M';
   label: string;
   horizonDescription: string;
+  horizonType: 'Intraday' | 'Long-Term';
   durationMs: number;
   yahooInterval: string;
   yahooRange: string;
@@ -113,6 +117,7 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
     id: '1m',
     label: '1 Minute',
     horizonDescription: 'Next 1-minute candle window',
+    horizonType: 'Intraday',
     durationMs: 60_000,
     yahooInterval: '1m',
     yahooRange: '5d',
@@ -122,6 +127,7 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
     id: '5m',
     label: '5 Minutes',
     horizonDescription: 'Next 5-minute candle window',
+    horizonType: 'Intraday',
     durationMs: 300_000,
     yahooInterval: '5m',
     yahooRange: '1mo',
@@ -131,6 +137,7 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
     id: '15m',
     label: '15 Minutes',
     horizonDescription: 'Next 15-minute candle window',
+    horizonType: 'Intraday',
     durationMs: 900_000,
     yahooInterval: '15m',
     yahooRange: '1mo',
@@ -140,6 +147,7 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
     id: '30m',
     label: '30 Minutes',
     horizonDescription: 'Next 30-minute candle window',
+    horizonType: 'Intraday',
     durationMs: 1_800_000,
     yahooInterval: '30m',
     yahooRange: '1mo',
@@ -149,6 +157,7 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
     id: '1h',
     label: '1 Hour',
     horizonDescription: 'Next 1-hour candle window',
+    horizonType: 'Intraday',
     durationMs: 3_600_000,
     yahooInterval: '60m',
     yahooRange: '3mo',
@@ -157,7 +166,8 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
   {
     id: '4h',
     label: '4 Hours',
-    horizonDescription: 'Next 4-hour candle window',
+    horizonDescription: 'Next 4-hour swing window',
+    horizonType: 'Intraday',
     durationMs: 14_400_000,
     yahooInterval: '60m',
     yahooRange: '6mo',
@@ -166,31 +176,84 @@ export const SUPPORTED_TIMEFRAMES: TimeframeMetaSpec[] = [
   {
     id: '1D',
     label: '1 Day',
-    horizonDescription: 'Next 24-hour daily candle window',
+    horizonDescription: 'Next 24-hour daily swing outlook',
+    horizonType: 'Long-Term',
     durationMs: 86_400_000,
     yahooInterval: '1d',
     yahooRange: '2y',
     tvInterval: 'D',
   },
+  {
+    id: '1W',
+    label: '1 Week',
+    horizonDescription: 'Next 7-day weekly position outlook',
+    horizonType: 'Long-Term',
+    durationMs: 7 * 86_400_000,
+    yahooInterval: '1wk',
+    yahooRange: '5y',
+    tvInterval: 'W',
+  },
+  {
+    id: '1M',
+    label: '1 Month',
+    horizonDescription: 'Next 30-day macro position outlook',
+    horizonType: 'Long-Term',
+    durationMs: 30 * 86_400_000,
+    yahooInterval: '1mo',
+    yahooRange: 'max',
+    tvInterval: 'M',
+  },
 ];
 
 export function getTimeframeSpec(tf: string): TimeframeMetaSpec {
   const normalized = tf.trim();
+  // Exact id match first so '1m' (1 Minute) and '1M' (1 Month) stay strictly distinct!
+  const exactId = SUPPORTED_TIMEFRAMES.find((item) => item.id === normalized);
+  if (exactId) return exactId;
+
+  const lower = normalized.toLowerCase();
+  if (lower === '1 month' || lower === 'monthly' || lower === '1mo') {
+    return SUPPORTED_TIMEFRAMES[8];
+  }
+  if (lower === '1 week' || lower === 'weekly' || lower === '1w' || lower === '1wk') {
+    return SUPPORTED_TIMEFRAMES[7];
+  }
+  if (lower === '1 day' || lower === 'daily' || lower === '1d') {
+    return SUPPORTED_TIMEFRAMES[6];
+  }
+
   return (
     SUPPORTED_TIMEFRAMES.find(
-      (item) => item.id.toLowerCase() === normalized.toLowerCase() || item.label.toLowerCase() === normalized.toLowerCase()
-    ) || SUPPORTED_TIMEFRAMES[4] // default 1h
+      (item) => item.id.toLowerCase() === lower || item.label.toLowerCase() === lower
+    ) || SUPPORTED_TIMEFRAMES[6] // Default cleanly to 1D long-term swing
   );
 }
 
 /**
- * Computes exact deterministic candle window [startTime, expiryTime) so all requests
- * inside the same timeframe candle share the exact same lock key.
+ * Computes exact deterministic UTC candle window [startTime, expiryTime) so all requests
+ * inside the same candle horizon share the exact same lock key.
  */
 export function getCandleWindow(instrument: string, timeframe: string, nowMs = Date.now()): TimeframeWindow {
   const spec = getTimeframeSpec(timeframe);
-  const startMs = Math.floor(nowMs / spec.durationMs) * spec.durationMs;
-  const expiryMs = startMs + spec.durationMs;
+  let startMs: number;
+  let expiryMs: number;
+
+  if (spec.id === '1W') {
+    const d = new Date(nowMs);
+    const utcDay = d.getUTCDay(); // 0=Sun..6=Sat
+    const diffToMonday = utcDay === 0 ? -6 : 1 - utcDay;
+    const monday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + diffToMonday, 0, 0, 0, 0);
+    startMs = monday;
+    expiryMs = monday + 7 * 86_400_000;
+  } else if (spec.id === '1M') {
+    const d = new Date(nowMs);
+    startMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 0, 0, 0, 0);
+    expiryMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 0, 0, 0);
+  } else {
+    startMs = Math.floor(nowMs / spec.durationMs) * spec.durationMs;
+    expiryMs = startMs + spec.durationMs;
+  }
+
   const startIso = new Date(startMs).toISOString();
   const expiryIso = new Date(expiryMs).toISOString();
 
@@ -198,7 +261,8 @@ export function getCandleWindow(instrument: string, timeframe: string, nowMs = D
     timeframe: spec.id,
     timeframeLabel: spec.label,
     horizonDescription: spec.horizonDescription,
-    durationMs: spec.durationMs,
+    horizonType: spec.horizonType,
+    durationMs: expiryMs - startMs,
     startTime: startIso,
     expiryTime: expiryIso,
     nextAnalysisTime: expiryIso,
@@ -236,6 +300,10 @@ export function extractBarsFromYahooChart(
       Number.isFinite(c) &&
       c > 0
     ) {
+      // Skip duplicate tail bar if identical timestamp
+      if (rawBars.length > 0 && rawBars[rawBars.length - 1].time === timestamps[i]) {
+        continue;
+      }
       rawBars.push({
         time: timestamps[i],
         open: o,
@@ -278,7 +346,7 @@ export async function fetchYahooCandles(
   const spec = getTimeframeSpec(tf);
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 6500);
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooSymbol
     )}?interval=${spec.yahooInterval}&range=${spec.yahooRange}`;
@@ -287,7 +355,7 @@ export async function fetchYahooCandles(
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Mozilla/5.0 (compatible; RynexTrader/3.0)',
+        'User-Agent': 'Mozilla/5.0 (compatible; RynexTrader/3.1)',
       },
     });
     clearTimeout(timer);
@@ -338,17 +406,24 @@ function calcRSI(closes: number[], period = 14): number {
   return 100 - 100 / (1 + rs);
 }
 
-function calcMACD(closes: number[]): { macd: number; signal: number; histogram: number } {
-  if (closes.length < 30) return { macd: 0, signal: 0, histogram: 0 };
+function calcMACD(closes: number[]): {
+  macd: number;
+  signal: number;
+  histogram: number;
+  prevHistogram: number;
+} {
+  if (closes.length < 30) return { macd: 0, signal: 0, histogram: 0, prevHistogram: 0 };
   const ema12 = calcEMA(closes, 12);
   const ema26 = calcEMA(closes, 26);
   const macdLine = ema12.map((v, idx) => v - ema26[idx]);
   const signalLine = calcEMA(macdLine, 9);
   const last = macdLine.length - 1;
+  const prev = Math.max(0, last - 1);
   return {
     macd: macdLine[last],
     signal: signalLine[last],
     histogram: macdLine[last] - signalLine[last],
+    prevHistogram: macdLine[prev] - signalLine[prev],
   };
 }
 
@@ -364,6 +439,30 @@ function calcATR(bars: OhlcBar[], period = 14): number {
   const slice = trs.slice(-period);
   if (slice.length === 0) return 0;
   return slice.reduce((a, b) => a + b, 0) / slice.length;
+}
+
+/**
+ * Normalized linear regression slope over the last N closed bars (% per bar).
+ */
+function calcNormalizedSlope(closes: number[], lookback = 20): number {
+  const slice = closes.slice(-lookback);
+  const n = slice.length;
+  if (n < 5) return 0;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumXX = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i;
+    sumY += slice[i];
+    sumXY += i * slice[i];
+    sumXX += i * i;
+  }
+  const denom = n * sumXX - sumX * sumX;
+  if (denom === 0) return 0;
+  const slope = (n * sumXY - sumX * sumY) / denom;
+  const meanY = sumY / n;
+  return meanY > 0 ? (slope / meanY) * 100 : 0;
 }
 
 function detectCandlestickPattern(bars: OhlcBar[]): {
@@ -413,22 +512,59 @@ function detectCandlestickPattern(bars: OhlcBar[]): {
   };
 }
 
+export function inferMacroTrendFromBars(rawBars: OhlcBar[]): MarketTrendLabel {
+  if (rawBars.length < 30) return 'Sideways';
+  const closes = rawBars.map((b) => b.close);
+  const ema21 = calcEMA(closes, 21);
+  const ema50 = calcEMA(closes, 50);
+  const ema200 = closes.length >= 200 ? calcEMA(closes, 200) : null;
+  const last = closes.length - 1;
+  const slope = calcNormalizedSlope(closes, 20);
+
+  const bullMacro =
+    closes[last] > ema50[last] &&
+    ema21[last] > ema50[last] &&
+    (ema200 === null || closes[last] >= ema200[last] * 0.995) &&
+    slope > 0;
+  const bearMacro =
+    closes[last] < ema50[last] &&
+    ema21[last] < ema50[last] &&
+    (ema200 === null || closes[last] <= ema200[last] * 1.005) &&
+    slope < 0;
+
+  if (bullMacro) return 'Bullish';
+  if (bearMacro) return 'Bearish';
+  return 'Sideways';
+}
+
 /**
- * Generates an honest, conflict-aware candle-locked prediction strictly from
- * COMPLETED candles (excludes forming bar). Returns HOLD when indicators conflict
- * or setup alignment is weak (< 62%). Never invents missing indicators.
+ * Selects strictly completed candles prior to the current prediction window start.
+ * Never pollutes technical indicators with the live unclosed forming candle.
+ */
+function filterCompletedBars(rawBars: OhlcBar[], windowStartIso: string): OhlcBar[] {
+  if (rawBars.length === 0) return [];
+  const windowStartSec = Math.floor(Date.parse(windowStartIso) / 1000);
+  const strictlyPrior = rawBars.filter((b) => b.time < windowStartSec);
+  if (strictlyPrior.length >= 25) return strictlyPrior;
+  return rawBars.length > 30 ? rawBars.slice(0, -1) : rawBars;
+}
+
+/**
+ * Generates a candle-locked prediction strictly from COMPLETED candles.
+ * Incorporates Higher-Timeframe Macro Trend validation, EMA 200 resistance check,
+ * S/R runway clearance, and strict HOLD conflict gates.
  */
 export function buildLockedPredictionFromBars(
   spec: MarketInstrumentSpec,
   window: TimeframeWindow,
   rawBars: OhlcBar[],
   livePriceRef: number | null,
-  dataSourceLabel: string
+  dataSourceLabel: string,
+  macroTrendAnchor?: MarketTrendLabel
 ): LockedSignalPrediction {
   const fmt = (v: number) => `${spec.unitPrefix ?? ''}${v.toFixed(spec.decimals)}`;
 
-  // Strictly use completed candles (trim latest potentially-unclosed forming candle if enough history)
-  const closedBars = rawBars.length > 35 ? rawBars.slice(0, -1) : rawBars;
+  const closedBars = filterCompletedBars(rawBars, window.startTime);
   const lastClosed = closedBars[closedBars.length - 1];
   const anchorPrice =
     typeof livePriceRef === 'number' && livePriceRef > 0
@@ -438,7 +574,6 @@ export function buildLockedPredictionFromBars(
       : spec.fallbackPrice;
 
   if (closedBars.length < 25) {
-    // Insufficient real candle history -> NEVER guess BUY or SELL -> return HOLD cleanly!
     return {
       id: `sig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       lockKey: window.lockKey,
@@ -446,8 +581,10 @@ export function buildLockedPredictionFromBars(
       timeframe: window.timeframe,
       timeframeLabel: window.timeframeLabel,
       horizonDescription: window.horizonDescription,
+      horizonType: window.horizonType,
       recommendation: 'HOLD',
       marketTrend: 'Sideways',
+      macroTrend: macroTrendAnchor || 'Sideways',
       entryPrice: fmt(anchorPrice),
       entryNumeric: Number(anchorPrice.toFixed(spec.decimals)),
       targetPrice: 'Await sufficient closed candles',
@@ -461,7 +598,8 @@ export function buildLockedPredictionFromBars(
       riskToReward: 'Insufficient Data (HOLD)',
       confidenceScore: 35,
       confidenceNote: 'Technical alignment score only (not probability of profit).',
-      riskWarning: 'Predictions are probabilistic and never guaranteed. Do not enter when historical candles are incomplete.',
+      riskWarning:
+        'Predictions are probabilistic and never guaranteed. Do not enter when historical candles are incomplete.',
       startTime: window.startTime,
       expiryTime: window.expiryTime,
       nextAnalysisTime: window.nextAnalysisTime,
@@ -488,7 +626,7 @@ export function buildLockedPredictionFromBars(
         volatilityRegime: 'Low',
       },
       reasoning: {
-        summary: `HOLD issued for ${spec.symbol} (${window.timeframeLabel}): only ${closedBars.length} completed candles were returned, which is insufficient to compute reliable EMA 21/50, MACD, and Swing S/R without guessing.`,
+        summary: `HOLD issued for ${spec.symbol} (${window.timeframeLabel}): only ${closedBars.length} completed candles available, insufficient for multi-indicator verification.`,
         trendAnalysis: 'Market trend cannot be verified reliably with under 25 completed bars.',
         indicatorAlignment: 'Indicators withheld rather than invented.',
         candlestickAndSR: 'Requires additional completed candles.',
@@ -511,18 +649,19 @@ export function buildLockedPredictionFromBars(
   const ema200 = ema200Arr ? ema200Arr[lastIdx] : null;
   const rsi14 = calcRSI(closes, 14);
   const macd = calcMACD(closes);
+  const regSlope = calcNormalizedSlope(closes, 20);
   const atr14Raw = calcATR(closedBars, 14);
-  const atr14 = atr14Raw > 0 ? atr14Raw : lastClose * 0.002;
+  const atr14 = atr14Raw > 0 ? atr14Raw : lastClose * 0.0025;
   const atrPercent = Number(((atr14 / lastClose) * 100).toFixed(3));
 
   const volatilityRegime: VolatilityRegime =
     atrPercent < (spec.category === 'Forex' ? 0.07 : 0.25)
       ? 'Low'
-      : atrPercent > (spec.category === 'Forex' ? 0.3 : 1.1)
+      : atrPercent > (spec.category === 'Forex' ? 0.35 : 1.35)
       ? 'Elevated'
       : 'Normal';
 
-  // Volume check (real volume if non-zero)
+  // Volume check
   const nonZeroVols = closedBars.slice(-20).map((b) => b.volume).filter((v) => v > 0);
   const latestVol = closedBars[lastIdx].volume;
   const volumeAvailable = nonZeroVols.length >= 10 && latestVol > 0;
@@ -538,39 +677,43 @@ export function buildLockedPredictionFromBars(
       : `Normal volume (${volRatio}x 20-bar avg)`
     : 'Not reported by spot/FX liquidity feed';
 
-  // Support & Resistance from actual completed swing highs/lows
-  const recent30 = closedBars.slice(-30);
-  const recent12 = closedBars.slice(-12);
-  const support1 = Math.min(...recent12.map((b) => b.low));
-  const support2 = Math.min(...recent30.map((b) => b.low));
-  const resistance1 = Math.max(...recent12.map((b) => b.high));
-  const resistance2 = Math.max(...recent30.map((b) => b.high));
+  // S/R Lookback scaled to timeframe horizon
+  const swingWindowNear = window.horizonType === 'Long-Term' ? 18 : 12;
+  const swingWindowFar = window.horizonType === 'Long-Term' ? 45 : 30;
+  const recentFar = closedBars.slice(-swingWindowFar);
+  const recentNear = closedBars.slice(-swingWindowNear);
+  const support1 = Math.min(...recentNear.map((b) => b.low));
+  const support2 = Math.min(...recentFar.map((b) => b.low));
+  const resistance1 = Math.max(...recentNear.map((b) => b.high));
+  const resistance2 = Math.max(...recentFar.map((b) => b.high));
 
   // Price Action & Market Trend
-  const firstHalf15 = recent30.slice(0, 15);
-  const secondHalf15 = recent30.slice(15);
-  const h1 = Math.max(...firstHalf15.map((b) => b.high));
-  const l1 = Math.min(...firstHalf15.map((b) => b.low));
-  const h2 = Math.max(...secondHalf15.map((b) => b.high));
-  const l2 = Math.min(...secondHalf15.map((b) => b.low));
+  const half = Math.max(5, Math.floor(recentFar.length / 2));
+  const firstHalf = recentFar.slice(0, half);
+  const secondHalf = recentFar.slice(half);
+  const h1 = Math.max(...firstHalf.map((b) => b.high));
+  const l1 = Math.min(...firstHalf.map((b) => b.low));
+  const h2 = Math.max(...secondHalf.map((b) => b.high));
+  const l2 = Math.min(...secondHalf.map((b) => b.low));
 
   let marketTrend: MarketTrendLabel = 'Sideways';
-  let priceActionDesc = 'Horizontal consolidation inside overlapping swing bounds';
+  let priceActionDesc = 'Horizontal range consolidation between overlapping swings';
 
   if (h2 > h1 && l2 >= l1 && ema21 > ema50) {
     marketTrend = 'Bullish';
-    priceActionDesc = 'Higher Highs (HH) and Higher Lows (HL) above EMA 21/50';
+    priceActionDesc = 'Higher Highs (HH) & Higher Lows (HL) supported by EMA 21/50';
   } else if (l2 < l1 && h2 <= h1 && ema21 < ema50) {
     marketTrend = 'Bearish';
-    priceActionDesc = 'Lower Highs (LH) and Lower Lows (LL) below EMA 21/50';
-  } else if (ema9 > ema21 && ema21 > ema50 && lastClose > ema50) {
+    priceActionDesc = 'Lower Highs (LH) & Lower Lows (LL) pressured below EMA 21/50';
+  } else if (ema9 > ema21 && ema21 > ema50 && lastClose > ema50 && regSlope > 0) {
     marketTrend = 'Bullish';
-    priceActionDesc = 'Price holding above rising EMA stack with upward drift';
-  } else if (ema9 < ema21 && ema21 < ema50 && lastClose < ema50) {
+    priceActionDesc = 'Positive regression slope above ascending EMA 9/21/50 ribbon';
+  } else if (ema9 < ema21 && ema21 < ema50 && lastClose < ema50 && regSlope < 0) {
     marketTrend = 'Bearish';
-    priceActionDesc = 'Price holding below declining EMA stack with downward pressure';
+    priceActionDesc = 'Negative regression slope below descending EMA 9/21/50 ribbon';
   }
 
+  const macroTrend: MarketTrendLabel = macroTrendAnchor || marketTrend;
   const candlePattern = detectCandlestickPattern(closedBars);
 
   const rsiState: LockedSignalPrediction['indicators']['rsiState'] =
@@ -584,6 +727,9 @@ export function buildLockedPredictionFromBars(
       ? 'Bearish'
       : 'Neutral';
 
+  const macdExpandingBull = macd.histogram > 0 && macd.histogram >= macd.prevHistogram;
+  const macdExpandingBear = macd.histogram < 0 && macd.histogram <= macd.prevHistogram;
+
   const macdBias: 'Bullish' | 'Bearish' | 'Neutral' =
     macd.macd > macd.signal && macd.histogram > 0
       ? 'Bullish'
@@ -591,107 +737,144 @@ export function buildLockedPredictionFromBars(
       ? 'Bearish'
       : 'Neutral';
 
-  // Independent Bull vs Bear Confluence Scoring (0-100 scale)
+  // Weighted Multi-Factor Scoring (0-100) with Macro & Structural Discipline
   let bullPts = 0;
   let bearPts = 0;
   const conflicts: string[] = [];
 
-  // 1. EMA Alignment (9 / 21 / 50 / 200) - 35 pts
+  // 1. EMA Ribbon + EMA 200 Institutional Filter (35 pts)
   if (ema9 > ema21 && ema21 > ema50) {
-    bullPts += 25;
+    bullPts += 20;
   } else if (ema9 < ema21 && ema21 < ema50) {
-    bearPts += 25;
+    bearPts += 20;
   } else {
-    conflicts.push('Short-term EMA 9/21 and EMA 50 are crossed/tangled');
-    if (ema21 > ema50) bullPts += 10;
-    else bearPts += 10;
-  }
-
-  if (ema200 !== null) {
-    if (lastClose > ema200) bullPts += 10;
-    else bearPts += 10;
-  } else {
-    // Re-weight fairly within available EMAs
-    if (lastClose > ema50) bullPts += 8;
+    conflicts.push('EMA 9/21 and EMA 50 are crossed/unaligned');
+    if (ema21 > ema50) bullPts += 8;
     else bearPts += 8;
   }
 
-  // 2. MACD Momentum (20 pts)
-  if (macdBias === 'Bullish') bullPts += 20;
-  else if (macdBias === 'Bearish') bearPts += 20;
-  else {
-    conflicts.push('MACD line and histogram are mixed/flat');
-    if (macd.macd > macd.signal) bullPts += 7;
-    else bearPts += 7;
+  if (ema200 !== null) {
+    if (lastClose > ema200) bullPts += 15;
+    else bearPts += 15;
+  } else {
+    if (lastClose > ema50) bullPts += 12;
+    else bearPts += 12;
   }
 
-  // 3. RSI (14) Regime & Exhaustion Check (15 pts)
+  // 2. MACD Line, Zero-Line & Histogram Slope (18 pts)
+  if (macdBias === 'Bullish') {
+    bullPts += macdExpandingBull || macd.macd > 0 ? 18 : 13;
+  } else if (macdBias === 'Bearish') {
+    bearPts += macdExpandingBear || macd.macd < 0 ? 18 : 13;
+  } else {
+    conflicts.push('MACD histogram lacks clean directional momentum');
+  }
+
+  // 3. RSI (14) Regime & Overextension Protection (14 pts)
   if (rsi14 > 53 && rsi14 < 73) {
-    bullPts += 15;
+    bullPts += 14;
   } else if (rsi14 >= 73) {
-    conflicts.push(`RSI (${rsi14.toFixed(1)}) is overbought — pullback risk elevated`);
-    bullPts += 4;
+    conflicts.push(`RSI (${rsi14.toFixed(1)}) is overbought — exhaustion pullback risk`);
     bearPts += 6;
   } else if (rsi14 < 47 && rsi14 > 27) {
-    bearPts += 15;
+    bearPts += 14;
   } else if (rsi14 <= 27) {
-    conflicts.push(`RSI (${rsi14.toFixed(1)}) is oversold — bounce risk elevated`);
-    bearPts += 4;
+    conflicts.push(`RSI (${rsi14.toFixed(1)}) is oversold — relief bounce risk`);
     bullPts += 6;
   } else {
     conflicts.push(`RSI (${rsi14.toFixed(1)}) sits in 47–53 neutral equilibrium`);
   }
 
-  // 4. Market Structure / Price Action (20 pts)
-  if (marketTrend === 'Bullish') bullPts += 20;
-  else if (marketTrend === 'Bearish') bearPts += 20;
-  else conflicts.push('Price action is Sideways without clear HH/HL or LH/LL break');
+  // 4. Price Action & Regression Slope (18 pts)
+  if (marketTrend === 'Bullish' && regSlope > 0) bullPts += 18;
+  else if (marketTrend === 'Bearish' && regSlope < 0) bearPts += 18;
+  else conflicts.push('Price structure or regression slope is Sideways/mixed');
 
-  // 5. Candlestick & Volume Confirmation (10 pts)
-  if (candlePattern.bias === 'bullish') bullPts += 10;
-  else if (candlePattern.bias === 'bearish') bearPts += 10;
+  // 5. Higher-Timeframe Macro Trend Confirmation (15 pts)
+  if (macroTrend === 'Bullish') bullPts += 15;
+  else if (macroTrend === 'Bearish') bearPts += 15;
 
-  if (volumeAvailable && volRatio !== null && volRatio < 0.65) {
-    conflicts.push('Low participation volume warns of weak follow-through');
-  }
+  // 6. Completed Candlestick Pattern bonus (6 pts)
+  if (candlePattern.bias === 'bullish') bullPts += 6;
+  else if (candlePattern.bias === 'bearish') bearPts += 6;
 
-  const netSpread = Math.abs(bullPts - bearPts);
   const dominantIsBull = bullPts >= bearPts;
+  const netSpread = Math.abs(bullPts - bearPts);
   const rawAlignmentScore = Math.max(bullPts, bearPts);
 
-  // Conflict Detection Rules -> Enforce HOLD whenever market clarity is insufficient!
+  // Explicit Counter-Trend & Conflict Checks
   const trendVsMacdConflict =
     (marketTrend === 'Bullish' && macdBias === 'Bearish') ||
     (marketTrend === 'Bearish' && macdBias === 'Bullish');
 
-  const candleOpposesTrend =
-    (dominantIsBull && candlePattern.bias === 'bearish') ||
-    (!dominantIsBull && candlePattern.bias === 'bullish');
+  const counterMacroConflict =
+    (dominantIsBull && macroTrend === 'Bearish') ||
+    (!dominantIsBull && macroTrend === 'Bullish');
+
+  const counterEma200Conflict =
+    ema200 !== null &&
+    ((dominantIsBull && lastClose < ema200 * 0.992) || (!dominantIsBull && lastClose > ema200 * 1.008));
 
   if (trendVsMacdConflict) {
-    conflicts.push(`Market trend (${marketTrend}) conflicts with MACD (${macdBias})`);
+    conflicts.push(`Trend (${marketTrend}) conflicts with MACD (${macdBias})`);
   }
-  if (candleOpposesTrend) {
-    conflicts.push(`Latest completed candle (${candlePattern.name}) opposes directional bias`);
+  if (counterMacroConflict) {
+    conflicts.push(`Setup opposes higher-timeframe Macro Trend (${macroTrend})`);
+  }
+  if (counterEma200Conflict) {
+    conflicts.push(
+      `Price sits on wrong side of EMA 200 (${fmt(ema200!)}) — counter-trend bounce/pullback risk`
+    );
+  }
+  if (volumeAvailable && volRatio !== null && volRatio < 0.65) {
+    conflicts.push(`Low volume (${volRatio}x avg) reduces breakout reliability`);
+  }
+
+  // Risk & Target Sizing
+  const entryNumeric = Number(anchorPrice.toFixed(spec.decimals));
+  const atrStopMult = window.horizonType === 'Long-Term' ? 1.8 : 1.5;
+  const rrRatioNum = window.horizonType === 'Long-Term' ? 2.6 : 2.4;
+  const stopDist = Math.max(atr14 * atrStopMult, entryNumeric * 0.0018);
+
+  // S/R Runway Clearance Check (don't BUY right under resistance or SELL right on support)
+  let boundedRiskForBuy = stopDist;
+  let boundedRiskForSell = stopDist;
+  if (support1 < entryNumeric) {
+    boundedRiskForBuy = Math.min(Math.max(entryNumeric - (support1 - atr14 * 0.3), atr14 * 1.2), atr14 * 2.5);
+  }
+  if (resistance1 > entryNumeric) {
+    boundedRiskForSell = Math.min(Math.max((resistance1 + atr14 * 0.3) - entryNumeric, atr14 * 1.2), atr14 * 2.5);
+  }
+
+  const overheadClearance = resistance2 > entryNumeric ? resistance2 - entryNumeric : atr14 * 4;
+  const floorClearance = support2 < entryNumeric ? entryNumeric - support2 : atr14 * 4;
+  const poorRunway =
+    (dominantIsBull && overheadClearance < boundedRiskForBuy * 1.15) ||
+    (!dominantIsBull && floorClearance < boundedRiskForSell * 1.15);
+
+  if (poorRunway) {
+    conflicts.push(
+      dominantIsBull
+        ? `Insufficient runway below Resistance (${fmt(resistance2)}) — wait for clean breakout`
+        : `Insufficient runway above Support (${fmt(support2)}) — wait for clean breakdown`
+    );
   }
 
   let recommendation: SignalDecision = 'HOLD';
-  const confidenceScore = Math.max(32, Math.min(92, Math.round(rawAlignmentScore - conflicts.length * 4)));
+  const confidenceScore = Math.max(30, Math.min(94, Math.round(rawAlignmentScore - conflicts.length * 5)));
 
   const shouldHold =
     marketTrend === 'Sideways' ||
-    netSpread < 24 ||
+    netSpread < 26 ||
     trendVsMacdConflict ||
-    confidenceScore < 62;
+    counterMacroConflict ||
+    counterEma200Conflict ||
+    poorRunway ||
+    confidenceScore < 64;
 
   if (!shouldHold) {
     recommendation = dominantIsBull ? 'BUY' : 'SELL';
   }
-
-  // Real Entry, Target & Stop Loss calculation
-  const entryNumeric = Number(anchorPrice.toFixed(spec.decimals));
-  const stopDist = Math.max(atr14 * 1.5, entryNumeric * 0.0015);
-  const rrRatioNum = 2.4;
 
   let slNumeric: number | null = null;
   let tp1Numeric: number | null = null;
@@ -704,28 +887,21 @@ export function buildLockedPredictionFromBars(
   let rewardPercent: number | null = null;
 
   if (recommendation === 'BUY') {
-    const swingStop = Math.min(entryNumeric - stopDist, support1 - atr14 * 0.35);
-    // Keep SL within reasonable ATR bounds (1.2 to 2.4 ATR)
-    const boundedRisk = Math.min(Math.max(entryNumeric - swingStop, atr14 * 1.2), atr14 * 2.4);
-    slNumeric = Number((entryNumeric - boundedRisk).toFixed(spec.decimals));
-    tp1Numeric = Number((entryNumeric + boundedRisk * rrRatioNum).toFixed(spec.decimals));
-    tp2Numeric = Number((entryNumeric + boundedRisk * 3.4).toFixed(spec.decimals));
-
-    riskPercent = Number(((boundedRisk / entryNumeric) * 100).toFixed(2));
-    rewardPercent = Number((((boundedRisk * rrRatioNum) / entryNumeric) * 100).toFixed(2));
+    slNumeric = Number((entryNumeric - boundedRiskForBuy).toFixed(spec.decimals));
+    tp1Numeric = Number((entryNumeric + boundedRiskForBuy * rrRatioNum).toFixed(spec.decimals));
+    tp2Numeric = Number((entryNumeric + boundedRiskForBuy * 3.8).toFixed(spec.decimals));
+    riskPercent = Number(((boundedRiskForBuy / entryNumeric) * 100).toFixed(2));
+    rewardPercent = Number((((boundedRiskForBuy * rrRatioNum) / entryNumeric) * 100).toFixed(2));
     stopLossStr = fmt(slNumeric);
     target1Str = fmt(tp1Numeric);
     target2Str = fmt(tp2Numeric);
     rrStr = `1:${rrRatioNum.toFixed(1)}`;
   } else if (recommendation === 'SELL') {
-    const swingStop = Math.max(entryNumeric + stopDist, resistance1 + atr14 * 0.35);
-    const boundedRisk = Math.min(Math.max(swingStop - entryNumeric, atr14 * 1.2), atr14 * 2.4);
-    slNumeric = Number((entryNumeric + boundedRisk).toFixed(spec.decimals));
-    tp1Numeric = Number((entryNumeric - boundedRisk * rrRatioNum).toFixed(spec.decimals));
-    tp2Numeric = Number((entryNumeric - boundedRisk * 3.4).toFixed(spec.decimals));
-
-    riskPercent = Number(((boundedRisk / entryNumeric) * 100).toFixed(2));
-    rewardPercent = Number((((boundedRisk * rrRatioNum) / entryNumeric) * 100).toFixed(2));
+    slNumeric = Number((entryNumeric + boundedRiskForSell).toFixed(spec.decimals));
+    tp1Numeric = Number((entryNumeric - boundedRiskForSell * rrRatioNum).toFixed(spec.decimals));
+    tp2Numeric = Number((entryNumeric - boundedRiskForSell * 3.8).toFixed(spec.decimals));
+    riskPercent = Number(((boundedRiskForSell / entryNumeric) * 100).toFixed(2));
+    rewardPercent = Number((((boundedRiskForSell * rrRatioNum) / entryNumeric) * 100).toFixed(2));
     stopLossStr = fmt(slNumeric);
     target1Str = fmt(tp1Numeric);
     target2Str = fmt(tp2Numeric);
@@ -734,10 +910,14 @@ export function buildLockedPredictionFromBars(
 
   const summaryReason =
     recommendation === 'HOLD'
-      ? `HOLD recommended for ${spec.symbol} (${window.timeframeLabel}): market conditions show conflict or insufficient edge (${conflicts[0] || 'low alignment spread'}). Preserving capital until candle close confirms direction.`
+      ? `HOLD recommended for ${spec.symbol} (${window.timeframeLabel}): ${conflicts[0] || 'mixed alignment across indicators'}. Standing aside protects capital until completed candles resolve cleanly.`
       : recommendation === 'BUY'
-      ? `BUY locked for ${spec.symbol} (${window.timeframeLabel}): ${marketTrend} trend supported by EMA 9/21/50 upward order, ${macdBias} MACD, and RSI (${rsi14.toFixed(1)}) alignment targeting ${target1Str} (1:${rrRatioNum.toFixed(1)} R:R).`
-      : `SELL locked for ${spec.symbol} (${window.timeframeLabel}): ${marketTrend} structure backed by bearish EMA stack, ${macdBias} MACD momentum, and RSI (${rsi14.toFixed(1)}) weakness targeting ${target1Str} (1:${rrRatioNum.toFixed(1)} R:R).`;
+      ? `BUY locked for ${spec.symbol} (${window.timeframeLabel}): ${marketTrend} structure confirmed with Macro Trend (${macroTrend}), EMA 9/21/50${
+          ema200 !== null ? '/200' : ''
+        } alignment, ${macdBias} MACD, and RSI (${rsi14.toFixed(1)}) targeting ${target1Str} (1:${rrRatioNum.toFixed(1)} R:R).`
+      : `SELL locked for ${spec.symbol} (${window.timeframeLabel}): ${marketTrend} structure confirmed with Macro Trend (${macroTrend}), bearish EMA ribbon${
+          ema200 !== null ? ' below EMA 200' : ''
+        }, ${macdBias} MACD, and RSI (${rsi14.toFixed(1)}) targeting ${target1Str} (1:${rrRatioNum.toFixed(1)} R:R).`;
 
   return {
     id: `sig_${spec.symbol.replace(/[^A-Z0-9]/g, '')}_${window.timeframe}_${Date.parse(window.startTime)}`,
@@ -746,8 +926,10 @@ export function buildLockedPredictionFromBars(
     timeframe: window.timeframe,
     timeframeLabel: window.timeframeLabel,
     horizonDescription: window.horizonDescription,
+    horizonType: window.horizonType,
     recommendation,
     marketTrend,
+    macroTrend,
     entryPrice: fmt(entryNumeric),
     entryNumeric,
     targetPrice: target1Str,
@@ -761,9 +943,9 @@ export function buildLockedPredictionFromBars(
     riskToReward: rrStr,
     confidenceScore,
     confidenceNote:
-      'Confidence measures technical indicator alignment only — NOT a probability of profit or guaranteed win rate.',
+      'Confidence measures technical & macro indicator alignment — NOT a probability of profit or guarantee.',
     riskWarning:
-      'Trading predictions are never guaranteed. Price can reverse unexpectedly due to news or liquidity shocks; always enforce your Stop Loss.',
+      'Predictions are never guaranteed. News events and liquidity gaps can invalidate any thesis; always enforce your Stop Loss.',
     startTime: window.startTime,
     expiryTime: window.expiryTime,
     nextAnalysisTime: window.nextAnalysisTime,
@@ -797,26 +979,27 @@ export function buildLockedPredictionFromBars(
     },
     reasoning: {
       summary: summaryReason,
-      trendAnalysis: `Trend is ${marketTrend}: EMA 9 (${fmt(ema9)}), EMA 21 (${fmt(ema21)}), EMA 50 (${fmt(ema50)})${
+      trendAnalysis: `Active Trend: ${marketTrend} | Higher-TF Macro Trend: ${macroTrend}. EMA 9 (${fmt(
+        ema9
+      )}), EMA 21 (${fmt(ema21)}), EMA 50 (${fmt(ema50)})${
         ema200 !== null ? `, EMA 200 (${fmt(ema200)})` : ', EMA 200 unavailable (< 200 completed bars)'
-      }. ${priceActionDesc}.`,
-      indicatorAlignment: `RSI(14) = ${rsi14.toFixed(1)} (${rsiState}); MACD Histogram = ${macd.histogram.toFixed(
+      }.`,
+      indicatorAlignment: `RSI(14) = ${rsi14.toFixed(1)} (${rsiState}); MACD Hist = ${macd.histogram.toFixed(
         spec.decimals + 2
       )} (${macdBias}); ATR(14) = ${fmt(atr14)} (${atrPercent}% — ${volatilityRegime} volatility).`,
-      candlestickAndSR: `Completed candle: ${candlePattern.name}. Key Support: ${fmt(support1)} / ${fmt(
+      candlestickAndSR: `Completed candle: ${candlePattern.name}. Support: ${fmt(support1)} / ${fmt(
         support2
-      )}; Key Resistance: ${fmt(resistance1)} / ${fmt(resistance2)}. Volume: ${volumeSummary}.`,
+      )}; Resistance: ${fmt(resistance1)} / ${fmt(resistance2)}. Volume: ${volumeSummary}.`,
       conflictCheck:
         conflicts.length > 0
           ? `Detected cautions: ${conflicts.join('; ')}.`
-          : 'No major conflicts detected across trend, momentum, and structure.',
+          : 'Zero structural or macro conflicts detected across EMAs, MACD, RSI, and S/R clearance.',
     },
   };
 }
 
 /**
  * Evaluates live price against an ACTIVE locked prediction WITHOUT mutating the locked signal.
- * Emits a separate market warning if significant divergence, stop breach, or target hit occurs.
  */
 export function evaluateLiveDivergence(
   locked: LockedSignalPrediction,
@@ -846,7 +1029,7 @@ export function evaluateLiveDivergence(
         livePrice,
         entryPrice: locked.entryNumeric,
         movePercent,
-        message: `STOP-LOSS BREACH WARNING: Live price (${livePrice}) dropped below the locked BUY Stop Loss (${locked.stopLoss}). The original ${locked.timeframeLabel} prediction remains locked until candle close; avoid chasing unhedged risk.`,
+        message: `STOP-LOSS BREACH WARNING: Live price (${livePrice}) dropped below the locked BUY Stop Loss (${locked.stopLoss}). The original ${locked.timeframeLabel} prediction remains locked until candle close; respect invalidation.`,
         checkedAt,
       };
     }
@@ -857,7 +1040,7 @@ export function evaluateLiveDivergence(
         livePrice,
         entryPrice: locked.entryNumeric,
         movePercent,
-        message: `TARGET REACHED NOTICE: Live price (${livePrice}) reached the locked Target 1 (${locked.targetPrice}). Signal stays locked until window close (${locked.timeframeLabel}).`,
+        message: `TARGET REACHED NOTICE: Live price (${livePrice}) hit the locked Target 1 (${locked.targetPrice}). Original signal stays locked until window expiry.`,
         checkedAt,
       };
     }
@@ -880,17 +1063,17 @@ export function evaluateLiveDivergence(
         livePrice,
         entryPrice: locked.entryNumeric,
         movePercent,
-        message: `TARGET REACHED NOTICE: Live price (${livePrice}) reached the locked Target 1 (${locked.targetPrice}). Signal stays locked until window close (${locked.timeframeLabel}).`,
+        message: `TARGET REACHED NOTICE: Live price (${livePrice}) hit the locked Target 1 (${locked.targetPrice}). Original signal stays locked until window expiry.`,
         checkedAt,
       };
     }
   }
 
-  // Significant adverse or rapid move warning (> 0.8% away from locked entry)
+  const thresholdMove = locked.horizonType === 'Long-Term' ? 2.2 : 0.85;
   const adverseOrSudden =
-    (locked.recommendation === 'BUY' && movePercent <= -0.65) ||
-    (locked.recommendation === 'SELL' && movePercent >= 0.65) ||
-    absMove >= 1.25;
+    (locked.recommendation === 'BUY' && movePercent <= -thresholdMove) ||
+    (locked.recommendation === 'SELL' && movePercent >= thresholdMove) ||
+    absMove >= thresholdMove * 1.8;
 
   if (adverseOrSudden) {
     return {
@@ -899,7 +1082,7 @@ export function evaluateLiveDivergence(
       livePrice,
       entryPrice: locked.entryNumeric,
       movePercent,
-      message: `MARKET CONDITION WARNING: Live price (${livePrice}) shifted ${movePercent >= 0 ? '+' : ''}${movePercent}% from the locked entry (${locked.entryPrice}). Original ${locked.timeframeLabel} ${locked.recommendation} signal stays locked until candle expiry — wait for next candle reassessment.`,
+      message: `MARKET CONDITION WARNING: Live price (${livePrice}) moved ${movePercent >= 0 ? '+' : ''}${movePercent}% from the locked entry (${locked.entryPrice}). Original ${locked.timeframeLabel} ${locked.recommendation} signal stays locked until candle close.`,
       checkedAt,
     };
   }

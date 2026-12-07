@@ -36,7 +36,7 @@ export interface LiveMarketQuote {
   signal?: 'BUY' | 'SELL' | 'HOLD';
   signalConfidence?: number;
   tp1ProfitPercent?: number;
-  bestTimeframe?: '15m' | '1h';
+  bestTimeframe?: '15m' | '1h' | '1D' | '1W' | '1M';
 }
 
 export const MARKET_INSTRUMENTS: MarketInstrumentSpec[] = [

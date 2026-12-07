@@ -41,12 +41,12 @@ interface AiTradingChatProps {
 
 const QUICK_PROMPTS = [
   'Best setup across all markets?',
-  'BUY/SELL & SL/TP for XAU/USD',
-  'Analyze BTC/USD on 15m',
-  'Which timeframe gives best profit?',
+  'Long-term 1W outlook for XAU/USD',
+  '1D prediction for BTC/USD',
+  '1M monthly outlook for NVDA',
 ];
 
-const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1D'] as const;
+const CHAT_TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M'] as const;
 
 function renderFormattedLine(line: string, idx: number) {
   if (!line.trim()) return <div key={idx} className="h-1.5" />;

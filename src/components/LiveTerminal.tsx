@@ -58,10 +58,20 @@ const CATEGORY_FILTER_OPTIONS: Array<{ id: MarketCategoryFilter; label: string }
 function formatCountdown(msRemaining: number): string {
   if (msRemaining <= 0) return '00:00:00';
   const totalSecs = Math.floor(msRemaining / 1000);
-  const hrs = Math.floor(totalSecs / 3600);
+  const days = Math.floor(totalSecs / 86400);
+  const hrs = Math.floor((totalSecs % 86400) / 3600);
   const mins = Math.floor((totalSecs % 3600) / 60);
   const secs = totalSecs % 60;
+  if (days >= 1) {
+    return `${days}d ${String(hrs).padStart(2, '0')}h ${String(mins).padStart(2, '0')}m`;
+  }
   return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function formatWindowDate(iso: string, isLongTerm: boolean): string {
+  if (!isLongTerm) return iso.substring(11, 19) + ' UTC';
+  const d = new Date(iso);
+  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' }) + ' ' + iso.substring(11, 16) + ' UTC';
 }
 
 // Isolated 1-second timer component so TradingView chart never re-renders every second
@@ -69,11 +79,13 @@ const SignalCountdownTimer = memo(function SignalCountdownTimer({
   startTime,
   expiryTime,
   nextAnalysisTime,
+  horizonType,
   onExpired,
 }: {
   startTime: string;
   expiryTime: string;
   nextAnalysisTime: string;
+  horizonType?: 'Intraday' | 'Long-Term';
   onExpired: () => void;
 }) {
   const [remainingMs, setRemainingMs] = useState<number>(() =>
@@ -97,8 +109,9 @@ const SignalCountdownTimer = memo(function SignalCountdownTimer({
   }, [expiryTime, onExpired]);
 
   const isActive = remainingMs > 0;
-  const startUtc = startTime.substring(11, 19) + ' UTC';
-  const expiryUtc = nextAnalysisTime.substring(11, 19) + ' UTC';
+  const isLong = horizonType === 'Long-Term';
+  const startUtc = formatWindowDate(startTime, isLong);
+  const expiryUtc = formatWindowDate(nextAnalysisTime, isLong);
 
   return (
     <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -140,8 +153,8 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<MarketCategoryFilter>('All');
   const [selectedSpec, setSelectedSpec] = useState<MarketInstrumentSpec>(MARKET_INSTRUMENTS[0]);
-  // Default to 1h (1 Hour) for clean candle-locked prediction window, all 7 TFs selectable
-  const [selectedTf, setSelectedTf] = useState(SUPPORTED_TIMEFRAMES[4]);
+  // Default to 1D (1 Day Long-Term Swing) while keeping all 9 intraday & long-term horizons selectable
+  const [selectedTf, setSelectedTf] = useState(SUPPORTED_TIMEFRAMES[6]);
   const [livePrice, setLivePrice] = useState<number>(MARKET_INSTRUMENTS[0].fallbackPrice);
   const [isLoadingSignal, setIsLoadingSignal] = useState(false);
 
@@ -325,7 +338,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
             ))}
           </div>
 
-          {/* 7 Supported Timeframes (Control Prediction Validity Window) */}
+          {/* 9 Supported Timeframes (Intraday + Long-Term 1D / 1W / 1M) */}
           <div className="flex items-center gap-1 overflow-x-auto bg-slate-950/80 p-1 rounded-xl border border-slate-800 self-start lg:self-auto">
             <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 px-2 py-0.5 whitespace-nowrap">
               <Clock className="w-3.5 h-3.5 text-cyan-400" />
@@ -334,18 +347,23 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
 
             {SUPPORTED_TIMEFRAMES.map((tf) => {
               const isActive = selectedTf.id === tf.id;
+              const isLongTerm = tf.horizonType === 'Long-Term';
               return (
                 <button
                   key={tf.id}
                   onClick={() => setSelectedTf(tf)}
                   className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 whitespace-nowrap ${
                     isActive
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                      ? isLongTerm
+                        ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/30'
+                        : 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                      : isLongTerm
+                      ? 'bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50 border border-emerald-800/40'
                       : tf.id === '1m'
                       ? 'bg-cyan-950/40 text-cyan-300 hover:bg-cyan-900/50 border border-cyan-800/40'
                       : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                   }`}
-                  title={`${tf.label} — ${tf.horizonDescription}`}
+                  title={`${tf.label} (${tf.horizonType}) — ${tf.horizonDescription}`}
                 >
                   {tf.id === '1m' && <Zap className="w-3 h-3 text-cyan-400" />}
                   <span>{tf.id}</span>
@@ -400,6 +418,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                 startTime={lockedSignal.startTime}
                 expiryTime={lockedSignal.expiryTime}
                 nextAnalysisTime={lockedSignal.nextAnalysisTime}
+                horizonType={lockedSignal.horizonType}
                 onExpired={handleTimerExpired}
               />
             </div>
@@ -451,7 +470,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-400">
-                    Market Trend:{' '}
+                    Trend / Macro:{' '}
                     <span
                       className={`font-bold ${
                         lockedSignal.marketTrend === 'Bullish'
@@ -462,6 +481,18 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                       }`}
                     >
                       {lockedSignal.marketTrend}
+                    </span>
+                    <span className="text-slate-500"> / </span>
+                    <span
+                      className={`font-semibold ${
+                        lockedSignal.macroTrend === 'Bullish'
+                          ? 'text-emerald-300'
+                          : lockedSignal.macroTrend === 'Bearish'
+                          ? 'text-rose-300'
+                          : 'text-slate-300'
+                      }`}
+                    >
+                      {lockedSignal.macroTrend} Macro
                     </span>
                   </div>
                   <div className="text-xs text-slate-400">
@@ -747,8 +778,10 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                       <td className="py-2 pr-3 font-mono text-slate-200">{item.entryPrice}</td>
                       <td className="py-2 pr-3 font-mono text-emerald-400">{item.targetPrice}</td>
                       <td className="py-2 pr-3 font-mono text-rose-400">{item.stopLoss}</td>
-                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-400">
-                        {item.startTime.substring(11, 16)} → {item.expiryTime.substring(11, 16)}
+                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                        {item.horizonType === 'Long-Term' || item.timeframe === '1D' || item.timeframe === '1W' || item.timeframe === '1M'
+                          ? `${item.startTime.slice(5, 10)} → ${item.expiryTime.slice(5, 10)}`
+                          : `${item.startTime.substring(11, 16)} → ${item.expiryTime.substring(11, 16)}`}
                       </td>
                       <td className="py-2">
                         <span

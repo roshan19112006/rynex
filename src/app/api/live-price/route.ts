@@ -4,13 +4,15 @@ import { fetchAllLiveMarkets, fetchSingleLiveQuote } from '@/lib/live-feed';
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const all = searchParams.get('all');
+  const horizon = searchParams.get('horizon') || '1D';
   const instrument = searchParams.get('instrument') || 'EUR/USD';
 
   try {
     if (all === 'true' || all === '1') {
-      const markets = await fetchAllLiveMarkets();
+      const markets = await fetchAllLiveMarkets(horizon);
       return NextResponse.json({
         markets,
+        horizon,
         count: markets.length,
         timestamp: new Date().toISOString(),
         status: 'active',

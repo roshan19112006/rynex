@@ -34,12 +34,16 @@ export default function Home() {
   const [isLoadingMarkets, setIsLoadingMarkets] = useState<boolean>(true);
   const [lastMarketsSync, setLastMarketsSync] = useState<string | null>(null);
   const [terminalSymbol, setTerminalSymbol] = useState<string>('BTC/USD');
-  const [terminalTimeframe, setTerminalTimeframe] = useState<string>('1h');
+  const [terminalTimeframe, setTerminalTimeframe] = useState<string>('1D');
+  const [marketsHorizon, setMarketsHorizon] = useState<'1h' | '1D' | '1W'>('1D');
 
-  const fetchAllMarkets = useCallback(async () => {
+  const fetchAllMarkets = useCallback(async (horizonOverride?: '1h' | '1D' | '1W') => {
     setIsLoadingMarkets(true);
+    const activeHorizon = horizonOverride || marketsHorizon;
     try {
-      const res = await fetch('/api/live-price?all=true', { cache: 'no-store' });
+      const res = await fetch(`/api/live-price?all=true&horizon=${encodeURIComponent(activeHorizon)}`, {
+        cache: 'no-store',
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.markets)) {
@@ -52,7 +56,7 @@ export default function Home() {
     } finally {
       setIsLoadingMarkets(false);
     }
-  }, []);
+  }, [marketsHorizon]);
 
   // Load history, saved API key, and poll All Live Markets every 15s
   useEffect(() => {
@@ -198,7 +202,12 @@ export default function Home() {
             quotes={liveQuotes}
             isLoading={isLoadingMarkets}
             lastUpdated={lastMarketsSync}
-            onRefresh={fetchAllMarkets}
+            horizon={marketsHorizon}
+            onChangeHorizon={(h) => {
+              setMarketsHorizon(h);
+              fetchAllMarkets(h);
+            }}
+            onRefresh={() => fetchAllMarkets()}
             onOpenTerminal={handleOpenTerminalSymbol}
             onAnalyzeInstrument={handleAnalyzeInstrument}
           />

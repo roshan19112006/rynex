@@ -8,6 +8,8 @@ import {
 import {
   OhlcBar,
   getCandleWindow,
+  getTimeframeSpec,
+  inferMacroTrendFromBars,
   buildLockedPredictionFromBars,
   extractBarsFromYahooChart,
 } from './technical-engine';
@@ -38,15 +40,19 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds
   }
 }
 
-async function fetchYahooChartWithBars(yahooSymbol: string): Promise<{
+async function fetchYahooChartWithBars(
+  yahooSymbol: string,
+  interval = '1d',
+  range = '2y'
+): Promise<{
   meta: YahooMeta;
   bars: OhlcBar[];
 } | null> {
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooSymbol
-    )}?interval=1h&range=1mo`;
-    const res = await fetchWithTimeout(url, 5000, 15);
+    )}?interval=${interval}&range=${range}`;
+    const res = await fetchWithTimeout(url, 5500, 15);
     if (!res.ok) return null;
     const data = await res.json();
     const chartResult = data?.chart?.result?.[0];
@@ -148,11 +154,17 @@ function deriveSessionPrevClose(bars: OhlcBar[], isCrypto: boolean, metaPrev?: n
 
 export async function fetchQuoteForSpec(
   spec: MarketInstrumentSpec,
-  frankfurterRates?: Record<string, number> | null
+  frankfurterRates?: Record<string, number> | null,
+  horizon = '1D'
 ): Promise<LiveMarketQuote> {
   const nowIso = new Date().toISOString();
+  const tfSpec = getTimeframeSpec(horizon);
 
-  const yahooPromise = fetchYahooChartWithBars(spec.yahooSymbol);
+  const yahooPromise = fetchYahooChartWithBars(
+    spec.yahooSymbol,
+    tfSpec.yahooInterval,
+    tfSpec.yahooRange
+  );
   const metalSpotPromise =
     spec.symbol === 'XAU/USD'
       ? fetchGoldApiSpot('XAU')
@@ -174,7 +186,7 @@ export async function fetchQuoteForSpec(
     price = yahooMeta.regularMarketPrice;
     previousClose = deriveSessionPrevClose(
       bars,
-      spec.category === 'Cryptocurrency',
+      spec.category === 'Cryptocurrency' && tfSpec.id === '1h',
       yahooMeta.previousClose
     );
     dayHigh = typeof yahooMeta.regularMarketDayHigh === 'number' ? yahooMeta.regularMarketDayHigh : null;
@@ -225,9 +237,17 @@ export async function fetchQuoteForSpec(
   const changePercent =
     previousClose !== null && previousClose !== 0 ? ((price - previousClose) / previousClose) * 100 : null;
 
-  // Compute honest 1h closed-candle locked prediction (BUY / SELL / HOLD)
-  const window1h = getCandleWindow(spec.symbol, '1h');
-  const quantSignal = buildLockedPredictionFromBars(spec, window1h, bars, price, source);
+  // Compute honest candle-locked prediction (BUY / SELL / HOLD) for selected horizon (default 1D)
+  const windowHorizon = getCandleWindow(spec.symbol, tfSpec.id);
+  const macroAnchor = inferMacroTrendFromBars(bars);
+  const quantSignal = buildLockedPredictionFromBars(
+    spec,
+    windowHorizon,
+    bars,
+    price,
+    source,
+    macroAnchor
+  );
 
   return {
     symbol: spec.symbol,
@@ -250,13 +270,15 @@ export async function fetchQuoteForSpec(
     signal: quantSignal.recommendation,
     signalConfidence: quantSignal.confidenceScore,
     tp1ProfitPercent: quantSignal.rewardPercent ?? undefined,
-    bestTimeframe: quantSignal.timeframe === '1h' ? '1h' : '15m',
+    bestTimeframe: (tfSpec.id === '1W' || tfSpec.id === '1M' || tfSpec.id === '1D' || tfSpec.id === '1h') ? tfSpec.id : '1D',
   };
 }
 
-export async function fetchAllLiveMarkets(): Promise<LiveMarketQuote[]> {
+export async function fetchAllLiveMarkets(horizon = '1D'): Promise<LiveMarketQuote[]> {
   const frankfurterRates = await fetchFrankfurterRates().catch(() => null);
-  return Promise.all(MARKET_INSTRUMENTS.map((spec) => fetchQuoteForSpec(spec, frankfurterRates)));
+  return Promise.all(
+    MARKET_INSTRUMENTS.map((spec) => fetchQuoteForSpec(spec, frankfurterRates, horizon))
+  );
 }
 
 export async function fetchSingleLiveQuote(instrument: string): Promise<{
