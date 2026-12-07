@@ -73,18 +73,21 @@ export async function GET(request: NextRequest) {
       connected_count: proxied.data.connected_count,
       provider: proxied.data.provider,
       dev_mode: proxied.data.dev_mode,
-      timestamp: proxied.data.timestamp,
       backend_connected: true,
+      timestamp: proxied.data.timestamp,
       quotes: normalized,
     });
   }
 
-  const fallbackQuotes = await fetchAllLiveMarkets('5m');
+  const fallbackQuotes = await fetchAllLiveMarkets();
   const connectedCount = fallbackQuotes.filter((q) => q.connectionStatus === 'CONNECTED').length;
+  const firstSource =
+    fallbackQuotes.find((q) => q.connectionStatus === 'CONNECTED')?.source || 'unconfigured';
+
   return jsonNoStore({
     count: fallbackQuotes.length,
     connected_count: connectedCount,
-    provider: connectedCount > 0 ? fallbackQuotes[0].source : 'unconfigured',
+    provider: firstSource,
     dev_mode: false,
     backend_connected: false,
     backend_notice: proxied.error,

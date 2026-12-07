@@ -484,18 +484,29 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
         </div>
       </div>
 
-      {/* Explicit Connection / Disconnected Alerts */}
-      {(marketsError || signalError || !backendConnected) && (
+      {/* Explicit Connection / Mode Banner */}
+      {(marketsError || signalError || (!backendConnected && connectedCount === 0)) && (
         <div className="p-3.5 rounded-2xl bg-amber-950/35 border border-amber-700/50 text-amber-200 text-xs flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div>
             <p className="font-bold text-amber-300">
-              {signalError || marketsError || 'FastAPI / Market-Data Worker Not Connected'}
+              {signalError || marketsError || 'Live Market Data Unavailable (0/8 Connected)'}
             </p>
             <p className="text-amber-200/80 mt-0.5">
               {backendNotice ||
-                'Without an active market-data feed & trained XGBoost backend, Rynex strictly enforces HOLD and never issues simulated BUY/SELL signals.'}
+                'Without an active market-data feed, Rynex strictly enforces HOLD and never issues simulated BUY/SELL signals.'}
             </p>
+          </div>
+        </div>
+      )}
+
+      {!marketsError && !signalError && !backendConnected && connectedCount > 0 && (
+        <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-cyan-800/40 text-slate-300 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>
+              <strong className="text-cyan-300">1-Minute Quantitative Mode:</strong> Using completed 1m candles + technical confluence (connect <code className="text-slate-200 font-mono">RYNEX_BACKEND_URL</code> for calibrated XGBoost ML &amp; Supabase outcomes).
+            </span>
           </div>
         </div>
       )}
@@ -523,18 +534,18 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono font-bold text-slate-300">
+                <span className="text-xs font-mono font-bold text-slate-300 whitespace-nowrap">
                   {selectedSpec.symbol} • {h.label}
                 </span>
-                <span className={`px-2 py-0.5 rounded-md text-[11px] font-black ${badgeColor}`}>
+                <span className={`px-2 py-0.5 rounded-md text-[11px] font-black shrink-0 ${badgeColor}`}>
                   {item?.signal || 'LOADING'}
                 </span>
               </div>
-              <div className="flex items-baseline justify-between mt-2 text-[11px] font-mono text-slate-400">
-                <span>
-                  Prob Estimate: <strong className="text-white">{item ? `${item.confidence_pct}%` : '—'}</strong>
+              <div className="flex items-center justify-between gap-2 mt-2 text-[11px] font-mono text-slate-400">
+                <span className="whitespace-nowrap">
+                  Estimate: <strong className="text-white">{item ? `${item.confidence_pct}%` : '—'}</strong>
                 </span>
-                <span className="truncate max-w-[150px]">{item?.model_version || '—'}</span>
+                <span className="truncate max-w-[140px]">{item?.model_version || '—'}</span>
               </div>
             </button>
           );
