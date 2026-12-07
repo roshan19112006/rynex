@@ -13,7 +13,7 @@ import {
 } from './technical-engine';
 import { supabase, isSupabaseConfigured } from './supabase';
 
-const STORE_FILE = path.join(os.tmpdir(), 'rynex_locked_signals_v3.json');
+const STORE_FILE = path.join(os.tmpdir(), 'rynex_locked_signals_v4.json');
 
 interface PersistedLockStore {
   byKey: Record<string, LockedSignalPrediction>;

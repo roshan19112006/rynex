@@ -81,6 +81,24 @@ export interface LockedSignalPrediction {
     atr14: number;
     atrPercent: number;
     volatilityRegime: VolatilityRegime;
+    adx?: {
+      adx14: number;
+      plusDI: number;
+      minusDI: number;
+      trendQuality: 'Strong Trend' | 'Developing' | 'Weak / Choppy';
+    };
+    bollingerBands?: {
+      upper: number;
+      middle: number;
+      lower: number;
+      bandwidthPct: number;
+      position: 'Upper Breakout' | 'Upper Zone' | 'Lower Zone' | 'Lower Breakout' | 'Squeeze';
+    };
+    pivotPoints?: {
+      pp: number;
+      r1: number;
+      s1: number;
+    };
   };
   reasoning: {
     summary: string;
@@ -441,6 +459,101 @@ function calcATR(bars: OhlcBar[], period = 14): number {
   return slice.reduce((a, b) => a + b, 0) / slice.length;
 }
 
+function calcADX(
+  bars: OhlcBar[],
+  period = 14
+): { adx14: number; plusDI: number; minusDI: number; trendQuality: 'Strong Trend' | 'Developing' | 'Weak / Choppy' } {
+  if (bars.length < period * 2 + 2) {
+    return { adx14: 20, plusDI: 20, minusDI: 20, trendQuality: 'Developing' };
+  }
+  const plusDMs: number[] = [];
+  const minusDMs: number[] = [];
+  const trs: number[] = [];
+
+  for (let i = 1; i < bars.length; i++) {
+    const upMove = bars[i].high - bars[i - 1].high;
+    const downMove = bars[i - 1].low - bars[i].low;
+    plusDMs.push(upMove > downMove && upMove > 0 ? upMove : 0);
+    minusDMs.push(downMove > upMove && downMove > 0 ? downMove : 0);
+    trs.push(
+      Math.max(
+        bars[i].high - bars[i].low,
+        Math.abs(bars[i].high - bars[i - 1].close),
+        Math.abs(bars[i].low - bars[i - 1].close)
+      )
+    );
+  }
+
+  let trSum = trs.slice(0, period).reduce((a, b) => a + b, 0);
+  let pSum = plusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+  let mSum = minusDMs.slice(0, period).reduce((a, b) => a + b, 0);
+
+  const dxs: number[] = [];
+  let lastPdi = 20;
+  let lastMdi = 20;
+
+  for (let i = period; i < trs.length; i++) {
+    trSum = trSum - trSum / period + trs[i];
+    pSum = pSum - pSum / period + plusDMs[i];
+    mSum = mSum - mSum / period + minusDMs[i];
+    const pdi = trSum > 0 ? (pSum / trSum) * 100 : 0;
+    const mdi = trSum > 0 ? (mSum / trSum) * 100 : 0;
+    lastPdi = pdi;
+    lastMdi = mdi;
+    const denom = pdi + mdi;
+    dxs.push(denom > 0 ? (Math.abs(pdi - mdi) / denom) * 100 : 0);
+  }
+
+  const recentDxs = dxs.slice(-period);
+  const adx14 = recentDxs.length > 0 ? recentDxs.reduce((a, b) => a + b, 0) / recentDxs.length : 20;
+  const trendQuality = adx14 >= 25 ? 'Strong Trend' : adx14 >= 18 ? 'Developing' : 'Weak / Choppy';
+
+  return {
+    adx14: Number(adx14.toFixed(1)),
+    plusDI: Number(lastPdi.toFixed(1)),
+    minusDI: Number(lastMdi.toFixed(1)),
+    trendQuality,
+  };
+}
+
+function calcBollingerBands(
+  closes: number[],
+  period = 20,
+  mult = 2
+): {
+  upper: number;
+  middle: number;
+  lower: number;
+  bandwidthPct: number;
+  position: 'Upper Breakout' | 'Upper Zone' | 'Lower Zone' | 'Lower Breakout' | 'Squeeze';
+} {
+  const slice = closes.slice(-period);
+  const mean = slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
+  const variance =
+    slice.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / Math.max(1, slice.length);
+  const stdDev = Math.sqrt(variance);
+  const upper = mean + mult * stdDev;
+  const lower = mean - mult * stdDev;
+  const bandwidthPct = mean > 0 ? ((upper - lower) / mean) * 100 : 0;
+  const lastClose = closes[closes.length - 1];
+
+  let position: 'Upper Breakout' | 'Upper Zone' | 'Lower Zone' | 'Lower Breakout' | 'Squeeze' = 'Upper Zone';
+  if (bandwidthPct < 1.2) position = 'Squeeze';
+  else if (lastClose > upper) position = 'Upper Breakout';
+  else if (lastClose < lower) position = 'Lower Breakout';
+  else if (lastClose >= mean) position = 'Upper Zone';
+  else position = 'Lower Zone';
+
+  return { upper, middle: mean, lower, bandwidthPct: Number(bandwidthPct.toFixed(2)), position };
+}
+
+function calcPivotPoints(bar: OhlcBar): { pp: number; r1: number; s1: number } {
+  const pp = (bar.high + bar.low + bar.close) / 3;
+  const r1 = 2 * pp - bar.low;
+  const s1 = 2 * pp - bar.high;
+  return { pp, r1, s1 };
+}
+
 /**
  * Normalized linear regression slope over the last N closed bars (% per bar).
  */
@@ -650,6 +763,9 @@ export function buildLockedPredictionFromBars(
   const atr14Raw = calcATR(closedBars, 14);
   const atr14 = atr14Raw > 0 ? atr14Raw : lastClose * 0.0025;
   const atrPercent = Number(((atr14 / lastClose) * 100).toFixed(3));
+  const adx = calcADX(closedBars, 14);
+  const bb = calcBollingerBands(closes, 20, 2);
+  const pivots = calcPivotPoints(lastClosed);
 
   const volatilityRegime: VolatilityRegime =
     atrPercent < (spec.category === 'Forex' ? 0.07 : 0.25)
@@ -964,6 +1080,19 @@ export function buildLockedPredictionFromBars(
       atr14: Number(atr14.toFixed(spec.decimals)),
       atrPercent,
       volatilityRegime,
+      adx,
+      bollingerBands: {
+        upper: Number(bb.upper.toFixed(spec.decimals)),
+        middle: Number(bb.middle.toFixed(spec.decimals)),
+        lower: Number(bb.lower.toFixed(spec.decimals)),
+        bandwidthPct: bb.bandwidthPct,
+        position: bb.position,
+      },
+      pivotPoints: {
+        pp: Number(pivots.pp.toFixed(spec.decimals)),
+        r1: Number(pivots.r1.toFixed(spec.decimals)),
+        s1: Number(pivots.s1.toFixed(spec.decimals)),
+      },
     },
     reasoning: {
       summary: summaryReason,

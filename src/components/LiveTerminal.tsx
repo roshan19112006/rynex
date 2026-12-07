@@ -39,6 +39,7 @@ import {
   saveClientLockedSignal,
   loadClientSignalHistory,
 } from '@/lib/storage';
+import { TradingViewChartWidget } from './TradingViewChartWidget';
 
 interface LiveTerminalProps {
   onCaptureScreenshotForAI?: (instrument: string, timeframe?: string) => void;
@@ -54,6 +55,19 @@ const CATEGORY_FILTER_OPTIONS: Array<{ id: MarketCategoryFilter; label: string }
   { id: 'Cryptocurrency', label: 'Crypto' },
   { id: 'Stocks', label: 'Stocks & Indices' },
 ];
+
+const CHART_INDICATORS = [
+  { id: 'STD;EMA', label: 'EMA', desc: 'Trend & Dynamic Support' },
+  { id: 'STD;RSI', label: 'RSI (14)', desc: 'Momentum / Overbought' },
+  { id: 'STD;MACD', label: 'MACD', desc: 'Trend Shift & Divergence' },
+  { id: 'STD;Bollinger_Bands', label: 'Bollinger Bands', desc: 'Volatility Squeeze' },
+  { id: 'STD;Supertrend', label: 'Supertrend', desc: 'Clear Trailing Trend Flip' },
+  { id: 'STD;Stochastic', label: 'Stochastic', desc: 'Entry Timing' },
+  { id: 'STD;VWAP', label: 'VWAP', desc: 'Intraday Institutional Fair Value' },
+] as const;
+
+const CORE_STUDIES: string[] = ['STD;EMA', 'STD;RSI', 'STD;MACD'];
+const SCALP_STUDIES: string[] = ['STD;EMA', 'STD;Bollinger_Bands', 'STD;Stochastic'];
 
 function formatCountdown(msRemaining: number): string {
   if (msRemaining <= 0) return '00:00:00';
@@ -162,6 +176,22 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
   const [divergence, setDivergence] = useState<LiveDivergenceAlert | null>(null);
   const [signalHistory, setSignalHistory] = useState<LockedSignalPrediction[]>([]);
   const [showReasoningDetails, setShowReasoningDetails] = useState(true);
+  const [activeStudies, setActiveStudies] = useState<string[]>(CORE_STUDIES);
+
+  const toggleStudy = useCallback((studyId: string) => {
+    setActiveStudies((prev) =>
+      prev.includes(studyId) ? prev.filter((id) => id !== studyId) : [...prev, studyId]
+    );
+  }, []);
+
+  const activePreset = useMemo(() => {
+    const matchSet = (target: string[]) =>
+      activeStudies.length === target.length && target.every((id) => activeStudies.includes(id));
+    if (matchSet(CORE_STUDIES)) return 'core';
+    if (matchSet(SCALP_STUDIES)) return 'scalp';
+    if (activeStudies.length === 0) return 'clean';
+    return 'custom';
+  }, [activeStudies]);
 
   const inFlightPairRef = useRef<string | null>(null);
 
@@ -663,6 +693,70 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                   </div>
                 </div>
 
+                {/* Extra High-Utility Indicators Row (ADX Trend Strength, Bollinger Bands, Floor Pivots) */}
+                {(lockedSignal.indicators.adx ||
+                  lockedSignal.indicators.bollingerBands ||
+                  lockedSignal.indicators.pivotPoints) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                    {lockedSignal.indicators.adx && (
+                      <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block">ADX (14) Trend Power</span>
+                          <span className="font-mono font-bold text-white">
+                            ADX {lockedSignal.indicators.adx.adx14} •{' '}
+                            <span
+                              className={
+                                lockedSignal.indicators.adx.trendQuality === 'Strong Trend'
+                                  ? 'text-emerald-400'
+                                  : lockedSignal.indicators.adx.trendQuality === 'Developing'
+                                  ? 'text-cyan-400'
+                                  : 'text-amber-300'
+                              }
+                            >
+                              {lockedSignal.indicators.adx.trendQuality}
+                            </span>
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          +DI {lockedSignal.indicators.adx.plusDI} / -DI {lockedSignal.indicators.adx.minusDI}
+                        </span>
+                      </div>
+                    )}
+
+                    {lockedSignal.indicators.bollingerBands && (
+                      <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block">Bollinger Bands (20, 2)</span>
+                          <span className="font-mono font-bold text-cyan-300">
+                            {lockedSignal.indicators.bollingerBands.position}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 text-right">
+                          U: {lockedSignal.indicators.bollingerBands.upper}
+                          <br />
+                          L: {lockedSignal.indicators.bollingerBands.lower}
+                        </span>
+                      </div>
+                    )}
+
+                    {lockedSignal.indicators.pivotPoints && (
+                      <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block">Floor Pivot Levels</span>
+                          <span className="font-mono font-bold text-white">
+                            PP {lockedSignal.indicators.pivotPoints.pp}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 text-right">
+                          <span className="text-rose-300">R1: {lockedSignal.indicators.pivotPoints.r1}</span>
+                          <br />
+                          <span className="text-emerald-300">S1: {lockedSignal.indicators.pivotPoints.s1}</span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* AI Reasoning & Risk Non-Guarantee Box */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
                   <div className="lg:col-span-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
@@ -708,19 +802,77 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
         )}
       </div>
 
-      {/* Main TradingView Terminal Embed */}
-      <div className="h-[600px] rounded-2xl overflow-hidden border border-slate-800 bg-[#0d1117] relative shadow-2xl">
-        <iframe
-          key={`${selectedSpec.tvSymbol}-${selectedTf.tvInterval}`}
-          src={`https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
-            selectedSpec.tvSymbol
-          )}&interval=${encodeURIComponent(
-            selectedTf.tvInterval
-          )}&theme=dark&style=1&timezone=exchange&withdateranges=1&hidesidetoolbar=0&symboledit=1&saveimage=1&toolbarbg=0a0e17&locale=en`}
-          className="w-full h-full border-0"
-          title={`Live TradingView Chart - ${selectedSpec.symbol} (${selectedTf.label})`}
-          loading="lazy"
-          allowFullScreen
+      {/* Interactive Useful Chart Indicators Bar */}
+      <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1 flex items-center gap-1">
+            <Activity className="w-3.5 h-3.5 text-emerald-400" />
+            Chart Indicators:
+          </span>
+          {CHART_INDICATORS.map((ind) => {
+            const enabled = activeStudies.includes(ind.id);
+            return (
+              <button
+                key={ind.id}
+                type="button"
+                onClick={() => toggleStudy(ind.id)}
+                title={ind.desc}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                  enabled
+                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                {enabled ? '✓ ' : '+ '}
+                {ind.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveStudies(CORE_STUDIES)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+              activePreset === 'core'
+                ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            Core (EMA + RSI + MACD)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveStudies(SCALP_STUDIES)}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+              activePreset === 'scalp'
+                ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            Scalp (EMA + BB + Stoch)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveStudies([])}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+              activePreset === 'clean'
+                ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Clean
+          </button>
+        </div>
+      </div>
+
+      {/* Main TradingView Terminal Widget with Multi-Indicator Studies */}
+      <div className="h-[620px] rounded-2xl overflow-hidden border border-slate-800 bg-[#0d1117] relative shadow-2xl">
+        <TradingViewChartWidget
+          symbol={selectedSpec.tvSymbol}
+          interval={selectedTf.tvInterval}
+          studies={activeStudies}
         />
       </div>
 

@@ -3,8 +3,8 @@ import { LockedSignalPrediction } from './technical-engine';
 import { supabase, isSupabaseConfigured } from './supabase';
 
 const LOCAL_STORAGE_KEY = 'rynex_trader_analysis_history';
-const LOCKED_SIGNALS_KEY = 'rynex_locked_signals_v3';
-const SIGNAL_HISTORY_KEY = 'rynex_signal_history_v3';
+const LOCKED_SIGNALS_KEY = 'rynex_locked_signals_v4';
+const SIGNAL_HISTORY_KEY = 'rynex_signal_history_v4';
 
 export async function saveAnalysisResult(result: ChartAnalysisResult): Promise<void> {
   // Always save to localStorage for instant UI feedback (sanitizing image to prevent QuotaExceeded / browser lag)
