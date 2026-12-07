@@ -66,7 +66,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
           </button>
         </div>
 
-        <div className="flex-1 overflow-x-auto scrollbar-none">
+        <div className="min-w-0 flex-1 overflow-x-auto scrollbar-none">
           <div className="flex items-center gap-5 whitespace-nowrap">
             {liveQuotes.length === 0 ? (
               <span className="text-slate-500 font-mono text-[11px]">

@@ -43,37 +43,42 @@ export const TradingViewChartWidget: React.FC<TradingViewChartWidgetProps> = mem
 
     useEffect(() => {
       let cancelled = false;
+      const resolvedStudies = studiesKey ? studiesKey.split('|').filter(Boolean) : [];
 
-      loadTradingViewScript()
-        .then(() => {
-          if (cancelled || !containerRef.current || !window.TradingView?.widget) return;
-          containerRef.current.innerHTML = '';
+      // Debounce rapid preset/study/symbol switches so intermediate iframes are not torn down mid-fetch
+      const timer = setTimeout(() => {
+        loadTradingViewScript()
+          .then(() => {
+            if (cancelled || !containerRef.current || !window.TradingView?.widget) return;
+            containerRef.current.innerHTML = '';
 
-          new window.TradingView.widget({
-            autosize: true,
-            symbol,
-            interval,
-            timezone: 'exchange',
-            theme: 'dark',
-            style: '1',
-            locale: 'en',
-            toolbar_bg: '#0a0e17',
-            enable_publishing: false,
-            allow_symbol_change: true,
-            hide_side_toolbar: false,
-            save_image: true,
-            studies,
-            container_id: containerId,
+            new window.TradingView.widget({
+              autosize: true,
+              symbol,
+              interval,
+              timezone: 'exchange',
+              theme: 'dark',
+              style: '1',
+              locale: 'en',
+              toolbar_bg: '#0a0e17',
+              enable_publishing: false,
+              allow_symbol_change: true,
+              hide_side_toolbar: false,
+              save_image: true,
+              studies: resolvedStudies,
+              container_id: containerId,
+            });
+          })
+          .catch((err) => {
+            console.warn('TradingView tv.js load warning:', err);
           });
-        })
-        .catch((err) => {
-          console.warn('TradingView tv.js load warning:', err);
-        });
+      }, 450);
 
       return () => {
         cancelled = true;
+        clearTimeout(timer);
       };
-    }, [symbol, interval, studiesKey, containerId, studies]);
+    }, [symbol, interval, studiesKey, containerId]);
 
     return <div id={containerId} ref={containerRef} className="w-full h-full" />;
   }

@@ -23,12 +23,13 @@ interface YahooMeta {
   marketState?: string;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds = 12): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 4500, revalidateSeconds = 0): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
       signal: controller.signal,
+      cache: revalidateSeconds > 0 ? undefined : 'no-store',
       next: revalidateSeconds > 0 ? { revalidate: revalidateSeconds } : undefined,
       headers: {
         Accept: 'application/json',
@@ -52,7 +53,7 @@ async function fetchYahooChartWithBars(
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooSymbol
     )}?interval=${interval}&range=${range}`;
-    const res = await fetchWithTimeout(url, 5500, 15);
+    const res = await fetchWithTimeout(url, 5500, 0);
     if (!res.ok) return null;
     const data = await res.json();
     const chartResult = data?.chart?.result?.[0];
@@ -171,8 +172,14 @@ export async function fetchQuoteForSpec(
       : spec.symbol === 'XAG/USD'
       ? fetchGoldApiSpot('XAG')
       : Promise.resolve(null);
+  const cryptoSpotPromise =
+    spec.category === 'Cryptocurrency' ? fetchCoinbaseSpot(spec.symbol) : Promise.resolve(null);
 
-  const [yahooResult, metalSpot] = await Promise.all([yahooPromise, metalSpotPromise]);
+  const [yahooResult, metalSpot, cryptoSpot] = await Promise.all([
+    yahooPromise,
+    metalSpotPromise,
+    cryptoSpotPromise,
+  ]);
   const yahooMeta = yahooResult?.meta;
   let bars = yahooResult?.bars || [];
 
@@ -186,11 +193,17 @@ export async function fetchQuoteForSpec(
     price = yahooMeta.regularMarketPrice;
     previousClose = deriveSessionPrevClose(
       bars,
-      spec.category === 'Cryptocurrency' && tfSpec.id === '1h',
+      spec.category === 'Cryptocurrency' && (tfSpec.id === '1h' || tfSpec.id === '1D'),
       yahooMeta.previousClose
     );
     dayHigh = typeof yahooMeta.regularMarketDayHigh === 'number' ? yahooMeta.regularMarketDayHigh : null;
     dayLow = typeof yahooMeta.regularMarketDayLow === 'number' ? yahooMeta.regularMarketDayLow : null;
+  }
+
+  // Prefer unified live crypto spot across all horizons so 1D / 1W / 1h never show conflicting spot prices
+  if (cryptoSpot !== null) {
+    price = cryptoSpot;
+    source = 'Coinbase Live Spot + Yahoo OHLC';
   }
 
   // Prefer live spot gold/silver while keeping range, prevClose & bars aligned on Spot basis

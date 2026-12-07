@@ -552,7 +552,12 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                   <span className="text-[10px] font-semibold text-rose-400 flex items-center gap-1">
                     <ShieldAlert className="w-3 h-3" /> Stop Loss
                   </span>
-                  <span className="font-mono text-sm font-bold text-rose-400 mt-1 block truncate" title={lockedSignal.stopLoss}>
+                  <span
+                    className={`font-mono font-bold text-rose-400 mt-1 block leading-snug break-words ${
+                      lockedSignal.recommendation === 'HOLD' ? 'text-xs' : 'text-sm'
+                    }`}
+                    title={lockedSignal.stopLoss}
+                  >
                     {lockedSignal.stopLoss}
                   </span>
                   {lockedSignal.riskPercent !== null && (
@@ -564,7 +569,12 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                   <span className="text-[10px] font-semibold text-emerald-400 flex items-center gap-1">
                     <Target className="w-3 h-3" /> Target Price
                   </span>
-                  <span className="font-mono text-sm font-bold text-emerald-400 mt-1 block truncate" title={lockedSignal.targetPrice}>
+                  <span
+                    className={`font-mono font-bold text-emerald-400 mt-1 block leading-snug break-words ${
+                      lockedSignal.recommendation === 'HOLD' ? 'text-xs' : 'text-sm'
+                    }`}
+                    title={lockedSignal.targetPrice}
+                  >
                     {lockedSignal.targetPrice}
                   </span>
                   {lockedSignal.rewardPercent !== null && (
@@ -578,7 +588,12 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                   <span className="text-[10px] font-semibold text-cyan-300 flex items-center gap-1">
                     <Zap className="w-3 h-3" /> Risk / Reward
                   </span>
-                  <span className="font-mono text-sm font-extrabold text-cyan-200 mt-1 block truncate" title={lockedSignal.riskToReward}>
+                  <span
+                    className={`font-mono font-extrabold text-cyan-200 mt-1 block leading-snug break-words ${
+                      lockedSignal.recommendation === 'HOLD' ? 'text-xs' : 'text-sm'
+                    }`}
+                    title={lockedSignal.riskToReward}
+                  >
                     {lockedSignal.riskToReward}
                   </span>
                   {lockedSignal.tp2Numeric !== null && (
@@ -661,7 +676,10 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                       {lockedSignal.indicators.supportZones[0]}
                     </span>
                     <span className="font-mono text-[10px] text-slate-400 block truncate">
-                      {lockedSignal.indicators.supportZones[1] || '—'}
+                      {lockedSignal.indicators.supportZones[1] &&
+                      lockedSignal.indicators.supportZones[1] !== lockedSignal.indicators.supportZones[0]
+                        ? lockedSignal.indicators.supportZones[1]
+                        : '—'}
                     </span>
                   </div>
 
@@ -671,7 +689,10 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                       {lockedSignal.indicators.resistanceZones[0]}
                     </span>
                     <span className="font-mono text-[10px] text-slate-400 block truncate">
-                      {lockedSignal.indicators.resistanceZones[1] || '—'}
+                      {lockedSignal.indicators.resistanceZones[1] &&
+                      lockedSignal.indicators.resistanceZones[1] !== lockedSignal.indicators.resistanceZones[0]
+                        ? lockedSignal.indicators.resistanceZones[1]
+                        : '—'}
                     </span>
                   </div>
 
@@ -688,7 +709,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                       ATR {lockedSignal.indicators.atrPercent}%
                     </span>
                     <span className="text-[10px] text-slate-400 block truncate" title={lockedSignal.indicators.volume.summary}>
-                      {lockedSignal.indicators.volatilityRegime} Vol • {lockedSignal.indicators.volume.available ? `${lockedSignal.indicators.volume.ratio}x` : 'No Vol Feed'}
+                      {lockedSignal.indicators.volatilityRegime} ATR • {lockedSignal.indicators.volume.available ? `${lockedSignal.indicators.volume.ratio}x Vol` : 'No Vol'}
                     </span>
                   </div>
                 </div>

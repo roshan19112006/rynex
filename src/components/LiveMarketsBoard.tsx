@@ -160,13 +160,14 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
               All Live Markets Overview
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Candle-locked <strong>BUY</strong>, <strong>SELL</strong>, or <strong>HOLD</strong> evaluations computed on completed 1h candles (no tick flip-flopping; returns HOLD when indicators conflict).
+              Candle-locked <strong>BUY</strong>, <strong>SELL</strong>, or <strong>HOLD</strong> evaluations computed on completed{' '}
+              {horizon === '1W' ? 'weekly' : horizon === '1D' ? 'daily' : '1h'} candles (no tick flip-flopping; returns HOLD when indicators conflict).
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2">
             {/* Horizon Toggle (Long-Term 1D / 1W vs Intraday 1h) */}
-            <div className="flex items-center gap-1 bg-slate-950/90 border border-slate-800 p-1 rounded-xl">
+            <div className="flex items-center gap-1 bg-slate-950/90 border border-slate-800 p-1 rounded-xl shrink-0">
               {([
                 { id: '1D', label: '1D Daily' },
                 { id: '1W', label: '1W Weekly' },
@@ -176,7 +177,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => onChangeHorizon(opt.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
                     horizon === opt.id
                       ? 'bg-emerald-500 text-slate-950 shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
@@ -193,8 +194,8 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter symbol (EUR, XAU, BTC)..."
-                className="bg-slate-950/90 border border-slate-800 focus:border-blue-500 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none w-48"
+                placeholder="Filter symbol..."
+                className="bg-slate-950/90 border border-slate-800 focus:border-blue-500 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none w-36 xl:w-44"
               />
             </div>
 
@@ -202,7 +203,7 @@ export const LiveMarketsBoard: React.FC<LiveMarketsBoardProps> = ({
               type="button"
               onClick={onRefresh}
               disabled={isLoading}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition shrink-0 whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>{isLoading ? 'Syncing...' : 'Refresh All'}</span>

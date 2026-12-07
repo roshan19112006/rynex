@@ -1066,8 +1066,14 @@ export function buildLockedPredictionFromBars(
       ema21: Number(ema21.toFixed(spec.decimals)),
       ema50: Number(ema50.toFixed(spec.decimals)),
       ema200: ema200 !== null ? Number(ema200.toFixed(spec.decimals)) : null,
-      supportZones: [fmt(support1), fmt(support2)],
-      resistanceZones: [fmt(resistance1), fmt(resistance2)],
+      supportZones:
+        fmt(support2) !== fmt(support1) && support2 < support1
+          ? [fmt(support1), fmt(support2)]
+          : [fmt(support1)],
+      resistanceZones:
+        fmt(resistance2) !== fmt(resistance1) && resistance2 > resistance1
+          ? [fmt(resistance1), fmt(resistance2)]
+          : [fmt(resistance1)],
       volume: {
         available: volumeAvailable,
         latestVolume: volumeAvailable ? Math.round(latestVol) : null,
@@ -1104,9 +1110,15 @@ export function buildLockedPredictionFromBars(
       indicatorAlignment: `RSI(14) = ${rsi14.toFixed(1)} (${rsiState}); MACD Hist = ${macd.histogram.toFixed(
         spec.decimals + 2
       )} (${macdBias}); ATR(14) = ${fmt(atr14)} (${atrPercent}% — ${volatilityRegime} volatility).`,
-      candlestickAndSR: `Completed candle: ${candlePattern.name}. Support: ${fmt(support1)} / ${fmt(
-        support2
-      )}; Resistance: ${fmt(resistance1)} / ${fmt(resistance2)}. Volume: ${volumeSummary}.`,
+      candlestickAndSR: `Completed candle: ${candlePattern.name}. Support: ${
+        fmt(support2) !== fmt(support1) && support2 < support1
+          ? `${fmt(support1)} / ${fmt(support2)}`
+          : fmt(support1)
+      }; Resistance: ${
+        fmt(resistance2) !== fmt(resistance1) && resistance2 > resistance1
+          ? `${fmt(resistance1)} / ${fmt(resistance2)}`
+          : fmt(resistance1)
+      }. Volume: ${volumeSummary}.`,
       conflictCheck:
         conflicts.length > 0
           ? `Detected cautions: ${conflicts.join('; ')}.`

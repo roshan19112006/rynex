@@ -43,7 +43,7 @@ const SAMPLE_PRESETS = [
     instrument: 'BTC/USD',
     timeframe: '1 minute' as TimeframeType,
     style: 'Scalping' as TradingStyleType,
-    price: '96240',
+    price: '',
     tag: '1-Min Micro Breakout',
   },
   {
@@ -53,7 +53,7 @@ const SAMPLE_PRESETS = [
     instrument: 'EUR/USD',
     timeframe: '1 hour' as TimeframeType,
     style: 'Intraday' as TradingStyleType,
-    price: '1.0845',
+    price: '',
     tag: 'Breakout Setup',
   },
   {
@@ -63,7 +63,7 @@ const SAMPLE_PRESETS = [
     instrument: 'XAU/USD',
     timeframe: '15 minutes' as TimeframeType,
     style: 'Scalping' as TradingStyleType,
-    price: '2718.50',
+    price: '',
     tag: 'Shooting Star',
   },
   {
@@ -73,7 +73,7 @@ const SAMPLE_PRESETS = [
     instrument: 'ETH/USD',
     timeframe: '30 minutes' as TimeframeType,
     style: 'Intraday' as TradingStyleType,
-    price: '3485',
+    price: '',
     tag: 'Consolidation Chop',
   },
 ];

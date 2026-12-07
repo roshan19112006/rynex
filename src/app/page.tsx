@@ -162,7 +162,7 @@ export default function Home() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-20 space-y-6">
         {/* Error Toast if analysis failed */}
         {errorToast && (
           <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-800 text-rose-200 text-xs flex items-center justify-between gap-3 shadow-lg">
@@ -245,8 +245,8 @@ export default function Home() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-900 bg-[#06090f] py-4 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <footer className="border-t border-slate-900 bg-[#06090f] pt-4 pb-16 sm:pb-4 text-center text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 sm:pr-56 flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <RynexLogo size={20} />
             <span className="font-semibold text-slate-300">Rynex Trader AI v2.4</span>

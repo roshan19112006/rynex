@@ -124,10 +124,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {isSupabaseConfigured ? 'CONNECTED' : 'LOCAL CACHE MODE'}
             </span>
           </div>
-          <p className="text-[11px] text-slate-500">
-            {isSupabaseConfigured
-              ? 'Analyses are automatically synced to your Supabase PostgreSQL table (`chart_analyses`).'
-              : 'Analyses are stored persistently in browser local storage and IndexedDB. You can configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in `.env.local` whenever you want cloud persistence.'}
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {isSupabaseConfigured ? (
+              <>
+                Analyses are automatically synced to your Supabase PostgreSQL table{' '}
+                <code className="text-slate-300 bg-slate-800/80 px-1 py-0.5 rounded font-mono text-[10px]">
+                  chart_analyses
+                </code>
+                .
+              </>
+            ) : (
+              <>
+                Analyses are stored persistently in browser local storage and IndexedDB. You can configure{' '}
+                <code className="text-slate-300 bg-slate-800/80 px-1 py-0.5 rounded font-mono text-[10px]">
+                  NEXT_PUBLIC_SUPABASE_URL
+                </code>{' '}
+                and{' '}
+                <code className="text-slate-300 bg-slate-800/80 px-1 py-0.5 rounded font-mono text-[10px]">
+                  NEXT_PUBLIC_SUPABASE_ANON_KEY
+                </code>{' '}
+                in{' '}
+                <code className="text-slate-300 bg-slate-800/80 px-1 py-0.5 rounded font-mono text-[10px]">
+                  .env.local
+                </code>{' '}
+                whenever you want cloud persistence.
+              </>
+            )}
           </p>
         </div>
 
