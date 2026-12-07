@@ -13,6 +13,7 @@ import {
   CandlestickChart,
   TrendingUp,
   TrendingDown,
+  MinusCircle,
   Zap,
 } from 'lucide-react';
 import { ChartAnalysisResult } from '@/types/analysis';
@@ -23,7 +24,7 @@ interface ChatMessage {
   content: string;
   detectedSymbol?: string;
   detectedTimeframe?: string;
-  signal?: 'BUY' | 'SELL';
+  signal?: 'BUY' | 'SELL' | 'HOLD';
   engineUsed?: string;
   timestamp: string;
 }
@@ -75,6 +76,16 @@ function renderFormattedLine(line: string, idx: number) {
                 className="inline-flex items-center px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 font-black border border-rose-500/30 text-[11px]"
               >
                 SELL
+              </span>
+            );
+          }
+          if (inner === 'HOLD') {
+            return (
+              <span
+                key={i}
+                className="inline-flex items-center px-1.5 py-0.2 rounded bg-slate-700/70 text-slate-200 font-black border border-slate-600/60 text-[11px]"
+              >
+                HOLD
               </span>
             );
           }
@@ -342,9 +353,13 @@ export const AiTradingChat: React.FC<AiTradingChatProps> = memo(function AiTradi
                             <span className="inline-flex items-center gap-0.5 text-emerald-400 font-bold">
                               <TrendingUp className="w-3 h-3" /> BUY
                             </span>
-                          ) : (
+                          ) : msg.signal === 'SELL' ? (
                             <span className="inline-flex items-center gap-0.5 text-rose-400 font-bold">
                               <TrendingDown className="w-3 h-3" /> SELL
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 text-slate-300 font-bold">
+                              <MinusCircle className="w-3 h-3" /> HOLD
                             </span>
                           )}
                           <span className="text-slate-500">•</span>
