@@ -32,6 +32,7 @@ import {
   findInstrumentSpec,
 } from '@/lib/markets';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { STRATEGY_OPTIONS, StrategyEvalSnapshot, StrategyMode } from '@/lib/strategies';
 import { TradingViewChartWidget } from './TradingViewChartWidget';
 
 export interface BackendSignalRecord {
@@ -75,6 +76,7 @@ export interface BackendSignalRecord {
     volatility_regime?: string;
     candle_pattern?: string;
     trend?: string;
+    strategy?: StrategyEvalSnapshot;
   };
   data_timestamp: string;
   published_at: string;
@@ -212,6 +214,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<MarketCategoryFilter>('All');
   const [selectedSpec, setSelectedSpec] = useState<MarketInstrumentSpec>(MARKET_INSTRUMENTS[0]);
   const [selectedHorizon, setSelectedHorizon] = useState<PredictionHorizon>('5m');
+  const [selectedStrategy, setSelectedStrategy] = useState<StrategyMode>('auto');
   const [signalsByHorizon, setSignalsByHorizon] = useState<
     Partial<Record<PredictionHorizon, BackendSignalRecord>>
   >({});
@@ -252,9 +255,10 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
     setSignalError(null);
     try {
       const [sigRes, histRes] = await Promise.all([
-        fetch(`/api/signals?symbol=${encodeURIComponent(selectedSpec.symbol)}`, {
-          cache: 'no-store',
-        }),
+        fetch(
+          `/api/signals?symbol=${encodeURIComponent(selectedSpec.symbol)}&strategy=${encodeURIComponent(selectedStrategy)}`,
+          { cache: 'no-store' }
+        ),
         fetch(
           `/api/signals/history?symbol=${encodeURIComponent(selectedSpec.symbol)}&limit=12`,
           { cache: 'no-store' }
@@ -278,7 +282,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
     } finally {
       setIsLoadingSignal(false);
     }
-  }, [selectedSpec.symbol]);
+  }, [selectedSpec.symbol, selectedStrategy]);
 
   useEffect(() => {
     fetchSignalsAndHistory();
@@ -481,6 +485,31 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
               );
             })}
           </div>
+        </div>
+
+        {/* 5-Strategy Playbook Selector */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+            Strategy Playbook:
+          </span>
+          {STRATEGY_OPTIONS.map((opt) => {
+            const active = opt.id === selectedStrategy;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSelectedStrategy(opt.id)}
+                title={opt.shortDesc}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                  active
+                    ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-sm'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -704,6 +733,52 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                     {ind.trend || '—'} • {ind.candle_pattern || '—'}
                   </span>
                 </div>
+              </div>
+            )}
+
+            {/* Active Strategy Playbook, Regime, Fib & Session Panel */}
+            {ind?.strategy && (
+              <div className="p-3.5 rounded-xl bg-slate-950/85 border border-emerald-800/35 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-emerald-300">
+                    {ind.strategy.applied_strategy}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
+                      Regime: {ind.strategy.market_regime}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border ${
+                        ind.strategy.in_active_fx_session
+                          ? 'bg-emerald-950/50 border-emerald-700/40 text-emerald-300'
+                          : 'bg-amber-950/50 border-amber-700/40 text-amber-300'
+                      }`}
+                    >
+                      {ind.strategy.session_window}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-slate-300 text-[11px]">{ind.strategy.rationale}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                  <span>
+                    Fib 38.2 / 50 / 61.8:{' '}
+                    <strong className="text-slate-200">
+                      {ind.strategy.fib_levels.fib_382} / {ind.strategy.fib_levels.fib_500} /{' '}
+                      {ind.strategy.fib_levels.fib_618}
+                    </strong>
+                  </span>
+                  <span>
+                    Box Range:{' '}
+                    <strong className="text-slate-200">
+                      {ind.strategy.range_box.box_low} – {ind.strategy.range_box.box_high}
+                    </strong>
+                  </span>
+                </div>
+                {ind.strategy.risk_note && (
+                  <p className="text-[11px] text-amber-300/90 font-medium">
+                    Risk Note: {ind.strategy.risk_note}
+                  </p>
+                )}
               </div>
             )}
           </>

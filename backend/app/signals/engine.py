@@ -6,7 +6,8 @@ from typing import Optional
 
 from app.config import ASSET_BY_SYMBOL, HORIZON_MINUTES, AssetSpec, HorizonId, Settings, get_settings
 from app.db.repository import RynexRepository
-from app.indicators.calculator import extract_latest_snapshot
+from app.indicators.calculator import bars_to_dataframe, compute_indicator_dataframe, extract_latest_snapshot
+from app.indicators.strategies import StrategyEvaluation, StrategyMode, evaluate_trading_strategies
 from app.market_data.service import MarketDataService
 from app.ml.predictor import ModelInferenceService
 from app.models.schemas import (
@@ -86,9 +87,10 @@ class SignalGenerationEngine:
         horizon: HorizonId,
         now: Optional[datetime] = None,
         force_new: bool = False,
+        strategy_mode: StrategyMode = "auto",
     ) -> SignalRecord:
         now = now or datetime.now(timezone.utc)
-        if not force_new:
+        if not force_new and strategy_mode == "auto":
             existing = self.repo.get_active_signal(symbol, horizon, now=now)
             if existing is not None:
                 return existing
@@ -101,10 +103,25 @@ class SignalGenerationEngine:
 
         bars_1m = self.repo.get_candles(symbol, timeframe="1m", limit=450, only_closed=True)
         snap = extract_latest_snapshot(bars_1m, precision=asset.precision, asset_class=asset.asset_class)
+        strat_eval: Optional[StrategyEvaluation] = None
+        if len(bars_1m) >= 30:
+            ind_df = compute_indicator_dataframe(bars_to_dataframe(bars_1m))
+            if len(ind_df) >= 30:
+                strat_eval = evaluate_trading_strategies(
+                    ind_df,
+                    precision=asset.precision,
+                    asset_class=asset.asset_class,
+                    strategy_mode=strategy_mode,
+                    now=now,
+                )
+
         pred = self.predictor.predict(symbol, horizon, bars_1m) if snap is not None else None
 
-        sig, outcome = self._evaluate_candidate(asset, horizon, quote, snap, pred, len(bars_1m), now)
-        self.repo.insert_signal(sig, outcome)
+        sig, outcome = self._evaluate_candidate(
+            asset, horizon, quote, snap, pred, len(bars_1m), now, strat_eval
+        )
+        if strategy_mode == "auto":
+            self.repo.insert_signal(sig, outcome)
         return sig
 
     def _build_hold_record(
@@ -117,6 +134,7 @@ class SignalGenerationEngine:
         snap: Optional[IndicatorSnapshot],
         pred: Optional[ModelPredictionOut],
         hold_reason: str,
+        strat_eval: Optional[StrategyEvaluation] = None,
     ) -> tuple[SignalRecord, SignalOutcomeRecord]:
         sig_id = str(uuid.uuid4())
         data_ts = (
@@ -127,6 +145,22 @@ class SignalGenerationEngine:
         prob = pred.calibrated_confidence if pred else 0.0
         model_ver = pred.model_version if pred else "untrained_safety_gate"
         entry_ref = quote.mid if quote and quote.mid is not None else None
+
+        ind_payload = snap.model_dump(mode="json") if snap else {}
+        if strat_eval is not None:
+            ind_payload["strategy"] = {
+                "selected_mode": strat_eval.selected_mode,
+                "applied_strategy": strat_eval.applied_strategy,
+                "market_regime": strat_eval.market_regime,
+                "session_window": strat_eval.session_window,
+                "in_active_fx_session": strat_eval.in_active_fx_session,
+                "bias": strat_eval.bias,
+                "confluence_score": strat_eval.confluence_score,
+                "fib_levels": strat_eval.fib_levels,
+                "range_box": strat_eval.range_box,
+                "rationale": strat_eval.rationale,
+                "risk_note": strat_eval.risk_note,
+            }
 
         sig = SignalRecord(
             id=sig_id,
@@ -144,7 +178,7 @@ class SignalGenerationEngine:
             model_version=model_ver,
             reasoning=f"HOLD issued for {asset.symbol} ({horizon}): {hold_reason}.",
             hold_reason=hold_reason,
-            indicator_snapshot=snap.model_dump(mode="json") if snap else {},
+            indicator_snapshot=ind_payload,
             data_timestamp=data_ts,
             published_at=now,
             expires_at=expires_at,
@@ -174,6 +208,7 @@ class SignalGenerationEngine:
         pred: Optional[ModelPredictionOut],
         candle_count: int,
         now: datetime,
+        strat_eval: Optional[StrategyEvaluation] = None,
     ) -> tuple[SignalRecord, SignalOutcomeRecord]:
         _, expires_at = _current_candle_window(now, horizon)
         if expires_at <= now:
@@ -184,16 +219,19 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 "DATA UNAVAILABLE — live market feed unconfigured or offline",
+                strat_eval=strat_eval,
             )
         if quote.market_status == "CLOSED":
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 "Market session currently closed",
+                strat_eval=strat_eval,
             )
         if quote.is_stale:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Stale market quote ({quote.data_age_seconds}s > {self.settings.market_stale_seconds}s threshold)",
+                strat_eval=strat_eval,
             )
 
         # Gate 2: Sufficient completed 1m bars & indicator snapshot
@@ -201,6 +239,7 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Insufficient completed 1m candle history ({candle_count} < 60 bars)",
+                strat_eval=strat_eval,
             )
 
         # Gate 3: Spread validation
@@ -209,6 +248,7 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Excessive bid/ask spread ({spread_pips:.2f} pips > {asset.max_spread_pips} max)",
+                strat_eval=strat_eval,
             )
 
         # Gate 4: Extreme volatility safety gate
@@ -216,6 +256,7 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 "Zero ATR volatility detected — inactive feed",
+                strat_eval=strat_eval,
             )
 
         # Gate 5: Trained & calibrated XGBoost prediction availability + threshold
@@ -223,11 +264,13 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, None,
                 "Calibrated XGBoost model not yet trained for this asset & horizon",
+                strat_eval=strat_eval,
             )
         if pred.predicted_class == "SIDEWAYS":
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Model forecasts SIDEWAYS consolidation (P={pred.prob_sideways * 100:.1f}%)",
+                strat_eval=strat_eval,
             )
 
         direction = "BUY" if pred.predicted_class == "UP" else "SELL"
@@ -236,14 +279,31 @@ class SignalGenerationEngine:
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Calibrated {direction} probability {dir_prob * 100:.1f}% below {self.MIN_CALIBRATED_PROB * 100:.0f}% threshold",
+                strat_eval=strat_eval,
             )
+
+        # Explicit Strategy Gate when user chooses a specific playbook mode
+        if strat_eval is not None and strat_eval.selected_mode != "auto":
+            if strat_eval.bias == "NEUTRAL":
+                return self._build_hold_record(
+                    asset, horizon, now, expires_at, quote, snap, pred,
+                    f"{strat_eval.applied_strategy}: {strat_eval.rationale}",
+                    strat_eval=strat_eval,
+                )
+            if strat_eval.bias != direction:
+                return self._build_hold_record(
+                    asset, horizon, now, expires_at, quote, snap, pred,
+                    f"{strat_eval.applied_strategy} bias ({strat_eval.bias}) conflicts with ML ({direction})",
+                    strat_eval=strat_eval,
+                )
 
         # Gate 6: Technical indicator agreement check
         agree_score, reasons = _technical_agreement_score(direction, snap)
-        if agree_score < 2:
+        if agree_score < 2 and not (strat_eval and strat_eval.bias == direction and strat_eval.confluence_score >= 3):
             return self._build_hold_record(
                 asset, horizon, now, expires_at, quote, snap, pred,
                 f"Technical indicators conflict with {direction} ML bias ({agree_score}/4 aligned)",
+                strat_eval=strat_eval,
             )
 
         # Gate 7: ATR-based Stop Loss / Take Profit + strict RR validation
@@ -285,11 +345,29 @@ class SignalGenerationEngine:
         rr_ratio = round(actual_reward / actual_risk, 2)
         sig_id = str(uuid.uuid4())
         conf_pct = round(dir_prob * 100.0, 2)
+        strategy_prefix = f"[{strat_eval.applied_strategy}] " if strat_eval else ""
+        strategy_detail = f" Strategy note: {strat_eval.rationale}" if strat_eval else ""
         reasoning = (
-            f"Calibrated {pred.model_version} predicts {pred.predicted_class} "
+            f"{strategy_prefix}Calibrated {pred.model_version} predicts {pred.predicted_class} "
             f"(P={conf_pct:.1f}%) over {horizon}; supported by {', '.join(reasons)} "
-            f"with ATR={snap.atr_14} and R:R 1:{rr_ratio}."
+            f"with ATR={snap.atr_14} and R:R 1:{rr_ratio}.{strategy_detail}"
         )
+
+        ind_payload = snap.model_dump(mode="json")
+        if strat_eval is not None:
+            ind_payload["strategy"] = {
+                "selected_mode": strat_eval.selected_mode,
+                "applied_strategy": strat_eval.applied_strategy,
+                "market_regime": strat_eval.market_regime,
+                "session_window": strat_eval.session_window,
+                "in_active_fx_session": strat_eval.in_active_fx_session,
+                "bias": strat_eval.bias,
+                "confluence_score": strat_eval.confluence_score,
+                "fib_levels": strat_eval.fib_levels,
+                "range_box": strat_eval.range_box,
+                "rationale": strat_eval.rationale,
+                "risk_note": strat_eval.risk_note,
+            }
 
         sig = SignalRecord(
             id=sig_id,
@@ -307,7 +385,7 @@ class SignalGenerationEngine:
             model_version=pred.model_version,
             reasoning=reasoning,
             hold_reason=None,
-            indicator_snapshot=snap.model_dump(mode="json"),
+            indicator_snapshot=ind_payload,
             data_timestamp=quote.quote_timestamp or snap.candle_time,
             published_at=now,
             expires_at=expires_at,

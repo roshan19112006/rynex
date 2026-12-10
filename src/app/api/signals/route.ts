@@ -9,6 +9,16 @@ import {
   getCandleWindow,
   inferMacroTrendFromBars,
 } from '@/lib/technical-engine';
+import { evaluateFiveStrategies, StrategyMode } from '@/lib/strategies';
+
+const VALID_STRATEGIES: StrategyMode[] = [
+  'auto',
+  'trend_pullback',
+  'range',
+  'breakout',
+  'swing',
+  'scalp',
+];
 
 function resample1mToHorizon(bars1m: OhlcBar[], minutes: number): OhlcBar[] {
   if (bars1m.length === 0 || minutes <= 1) return bars1m;
@@ -41,9 +51,11 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const symbolParam = searchParams.get('symbol') || 'EUR/USD';
   const horizonParam = searchParams.get('horizon');
+  const strategyRaw = (searchParams.get('strategy') || 'auto') as StrategyMode;
+  const strategyMode: StrategyMode = VALID_STRATEGIES.includes(strategyRaw) ? strategyRaw : 'auto';
   const spec = findInstrumentSpec(symbolParam) || MARKET_INSTRUMENTS[0];
 
-  const query = new URLSearchParams({ symbol: spec.symbol });
+  const query = new URLSearchParams({ symbol: spec.symbol, strategy: strategyMode });
   if (horizonParam && ['5m', '10m', '15m'].includes(horizonParam)) {
     query.set('horizon', horizonParam);
   }
@@ -53,7 +65,6 @@ export async function GET(request: NextRequest) {
     return jsonNoStore(proxied.data);
   }
 
-  // Deterministic Completed-1m-Candle Quantitative Fallback when FastAPI XGBoost backend is not yet connected
   const [quoteInfo, candleResult] = await Promise.all([
     fetchSingleLiveQuote(spec.symbol),
     fetchYahooCandles(spec.yahooSymbol, '5m'),
@@ -118,32 +129,93 @@ export async function GET(request: NextRequest) {
       macro
     );
 
+    const strategyEval = evaluateFiveStrategies({
+      bars: resampled.length >= 25 ? resampled : bars1m,
+      locked,
+      decimals: spec.decimals,
+      assetCategory: spec.category,
+      strategyMode,
+      now,
+    });
+
+    let finalSignal: 'BUY' | 'SELL' | 'HOLD' = locked.recommendation;
+    let entryNum: number = locked.entryNumeric || effectiveLivePrice;
+    let slNum: number | null = locked.slNumeric;
+    let tpNum: number | null = locked.tp1Numeric;
+    let confidencePct = locked.confidenceScore;
+    let finalReason = `[${strategyEval.applied_strategy}] ${locked.reasoning.summary} ${strategyEval.rationale}`;
+    let holdReason: string | null =
+      locked.recommendation === 'HOLD' ? locked.reasoning.conflictCheck : null;
+
+    // Strategy-specific decision rules (Trend Pullback, Range Bounce, Breakout, Swing, Day/Scalp)
+    const atr = Math.max(locked.indicators.atr14 || entryNum * 0.0015, spec.pipSize * 4);
+    const stopDist = Math.max(atr * (strategyMode === 'swing' ? 1.8 : 1.5), entryNum * 0.0012);
+    const rrTarget = strategyMode === 'swing' ? 2.5 : strategyMode === 'range' ? 1.7 : 2.1;
+
+    if (strategyMode !== 'auto') {
+      if (strategyEval.bias === 'NEUTRAL') {
+        finalSignal = 'HOLD';
+        slNum = null;
+        tpNum = null;
+        holdReason = `${strategyEval.applied_strategy}: ${strategyEval.rationale}`;
+        finalReason = `HOLD (${strategyEval.applied_strategy}): ${strategyEval.rationale}`;
+      } else {
+        finalSignal = strategyEval.bias;
+        slNum = Number(
+          (finalSignal === 'BUY' ? entryNum - stopDist : entryNum + stopDist).toFixed(spec.decimals)
+        );
+        tpNum = Number(
+          (
+            finalSignal === 'BUY' ? entryNum + stopDist * rrTarget : entryNum - stopDist * rrTarget
+          ).toFixed(spec.decimals)
+        );
+        confidencePct = Math.min(92, Math.max(62, 52 + strategyEval.confluence_score * 9));
+        holdReason = null;
+        finalReason = `${strategyEval.applied_strategy}: ${strategyEval.rationale}`;
+      }
+    } else if (
+      finalSignal === 'HOLD' &&
+      strategyEval.confluence_score >= 4 &&
+      (strategyEval.bias === 'BUY' || strategyEval.bias === 'SELL')
+    ) {
+      // Allow high-confluence Range S/R bounces or Breakout escapes even during Sideways regimes
+      finalSignal = strategyEval.bias;
+      slNum = Number(
+        (finalSignal === 'BUY' ? entryNum - stopDist : entryNum + stopDist).toFixed(spec.decimals)
+      );
+      tpNum = Number(
+        (
+          finalSignal === 'BUY' ? entryNum + stopDist * rrTarget : entryNum - stopDist * rrTarget
+        ).toFixed(spec.decimals)
+      );
+      confidencePct = Math.min(88, Math.max(64, 52 + strategyEval.confluence_score * 8));
+      holdReason = null;
+      finalReason = `${strategyEval.applied_strategy}: ${strategyEval.rationale}`;
+    }
+
     const rrNumeric =
-      locked.tp1Numeric !== null && locked.slNumeric !== null && locked.entryNumeric > 0
+      tpNum !== null && slNum !== null && entryNum > 0
         ? Number(
-            (
-              Math.abs(locked.tp1Numeric - locked.entryNumeric) /
-              Math.max(1e-9, Math.abs(locked.entryNumeric - locked.slNumeric))
-            ).toFixed(2)
+            (Math.abs(tpNum - entryNum) / Math.max(1e-9, Math.abs(entryNum - slNum))).toFixed(2)
           )
         : null;
 
     signals[h] = {
-      id: locked.lockKey,
+      id: `${locked.lockKey}_${strategyMode}`,
       symbol: spec.symbol,
       horizon: h,
-      signal: locked.recommendation,
-      entry_price: locked.entryNumeric || effectiveLivePrice,
-      stop_loss: locked.slNumeric,
-      take_profit: locked.tp1Numeric,
+      signal: finalSignal,
+      entry_price: entryNum,
+      stop_loss: slNum,
+      take_profit: tpNum,
       risk_reward_ratio: rrNumeric,
       atr_value: locked.indicators.atr14,
       spread_pips: null,
-      model_probability: Number((locked.confidenceScore / 100).toFixed(4)),
-      confidence_pct: locked.confidenceScore,
-      model_version: 'quant_1m_completed_v1',
-      reasoning: locked.reasoning.summary,
-      hold_reason: locked.recommendation === 'HOLD' ? locked.reasoning.conflictCheck : null,
+      model_probability: Number((confidencePct / 100).toFixed(4)),
+      confidence_pct: confidencePct,
+      model_version: `quant_1m_${strategyMode}_v1`,
+      reasoning: finalReason,
+      hold_reason: holdReason,
       indicator_snapshot: {
         candle_time: window.startTime,
         ema_9: locked.indicators.ema9,
@@ -156,9 +228,14 @@ export async function GET(request: NextRequest) {
         macd_hist: locked.indicators.macdHistogram,
         atr_14: locked.indicators.atr14,
         atr_pct: locked.indicators.atrPercent,
+        bb_upper: locked.indicators.bollingerBands?.upper,
+        bb_middle: locked.indicators.bollingerBands?.middle,
+        bb_lower: locked.indicators.bollingerBands?.lower,
+        bb_position: locked.indicators.bollingerBands?.position,
         volatility_regime: locked.indicators.volatilityRegime,
         candle_pattern: locked.indicators.candlestickPattern,
         trend: locked.marketTrend,
+        strategy: strategyEval,
       },
       data_timestamp: quoteInfo.timestamp,
       published_at: locked.startTime,
@@ -169,11 +246,12 @@ export async function GET(request: NextRequest) {
 
   return jsonNoStore({
     symbol: spec.symbol,
+    strategy: strategyMode,
     provider: quoteInfo.source,
     dev_mode: false,
     backend_connected: false,
     backend_notice:
-      'Running deterministic 1-minute completed-candle quantitative mode (deploy Python backend & set RYNEX_BACKEND_URL for XGBoost ML probabilities and Supabase persistence).',
+      'Running deterministic 1-minute completed-candle strategy engine (deploy Python backend & set RYNEX_BACKEND_URL for XGBoost ML probabilities and Supabase persistence).',
     signals,
   });
 }

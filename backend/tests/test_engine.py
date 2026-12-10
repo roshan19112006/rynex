@@ -316,3 +316,29 @@ def test_fastapi_endpoints_and_admin_auth(monkeypatch: pytest.MonkeyPatch, tmp_p
         ).status_code
         == 403
     )
+
+
+def test_five_trading_strategies_evaluation():
+    from app.indicators.strategies import VALID_STRATEGY_MODES, evaluate_trading_strategies
+
+    synth = DevSyntheticProvider()
+    bars = asyncio.run(synth.fetch_1m_candles(ASSET_BY_SYMBOL["EUR/USD"], limit=240))
+    ind_df = compute_indicator_dataframe(bars_to_dataframe(bars))
+
+    london_ny_dt = datetime(2026, 12, 7, 13, 30, tzinfo=timezone.utc)
+    asian_dt = datetime(2026, 12, 7, 3, 30, tzinfo=timezone.utc)
+
+    for mode in VALID_STRATEGY_MODES:
+        res = evaluate_trading_strategies(
+            ind_df, precision=5, asset_class="Forex", strategy_mode=mode, now=london_ny_dt
+        )
+        assert res.applied_strategy
+        assert res.in_active_fx_session is True
+        assert "fib_382" in res.fib_levels and "box_high" in res.range_box
+
+    asian_scalp = evaluate_trading_strategies(
+        ind_df, precision=5, asset_class="Forex", strategy_mode="scalp", now=asian_dt
+    )
+    assert asian_scalp.in_active_fx_session is False
+    assert asian_scalp.bias == "NEUTRAL"
+

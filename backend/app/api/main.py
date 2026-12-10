@@ -20,6 +20,7 @@ from app.config import (
     resolve_asset,
 )
 from app.db.repository import RynexRepository
+from app.indicators.strategies import StrategyMode
 from app.market_data.service import MarketDataService, resample_1m_candles
 from app.ml.predictor import ModelInferenceService
 from app.ml.trainer import train_asset_horizon_model
@@ -198,6 +199,7 @@ async def get_candles(
 async def get_signals(
     symbol: str = Query(default="EUR/USD"),
     horizon: Optional[HorizonId] = Query(default=None),
+    strategy: StrategyMode = Query(default="auto"),
 ) -> dict:
     asset = resolve_asset(symbol)
     if not asset:
@@ -212,11 +214,14 @@ async def get_signals(
 
     horizons_to_eval = (horizon,) if horizon else SUPPORTED_HORIZONS
     signals = {
-        h: signal_engine.generate_or_get_locked_signal(asset.symbol, h).model_dump(mode="json")
+        h: signal_engine.generate_or_get_locked_signal(
+            asset.symbol, h, strategy_mode=strategy
+        ).model_dump(mode="json")
         for h in horizons_to_eval
     }
     return {
         "symbol": asset.symbol,
+        "strategy": strategy,
         "provider": market_service.provider.name,
         "dev_mode": settings.dev_mode,
         "signals": signals,
